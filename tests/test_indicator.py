@@ -60,6 +60,9 @@ class FakeMenuItem:
     def get_visible(self) -> bool:
         return self._visible
 
+    def get_sensitive(self) -> bool:
+        return self._sensitive
+
     def connect(self, signal, callback) -> None:
         self._handlers[signal] = callback
 
@@ -102,6 +105,46 @@ class FakeMenu:
         pass
 
 
+class FakeTextBuffer:
+    def __init__(self) -> None:
+        self.text = ""
+
+    def set_text(self, text) -> None:
+        self.text = text
+
+
+class FakeTextView:
+    def __init__(self, buffer=None, editable=True, monospace=False) -> None:
+        self.buffer = buffer
+        self.editable = editable
+        self.monospace = monospace
+
+
+class FakeScrolledWindow:
+    def __init__(self) -> None:
+        self.child = None
+
+    def add(self, widget) -> None:
+        self.child = widget
+
+
+class FakeWindow:
+    def __init__(self, title="") -> None:
+        self.title = title
+        self.children: list[object] = []
+        self.shown = False
+        self.size = None
+
+    def set_default_size(self, width, height) -> None:
+        self.size = (width, height)
+
+    def add(self, child) -> None:
+        self.children.append(child)
+
+    def show_all(self) -> None:
+        self.shown = True
+
+
 def _install_gi_stubs() -> None:
     gi_module = types.ModuleType("gi")
 
@@ -119,11 +162,23 @@ def _install_gi_stubs() -> None:
         idle_add=idle_add,
         timeout_add_seconds=lambda interval, fn: 0,
     )
+    def main() -> None:
+        pass
+
+    def main_quit() -> None:
+        pass
+
     gtk = types.SimpleNamespace(
         Menu=FakeMenu,
         MenuItem=FakeMenuItem,
         SeparatorMenuItem=FakeMenuItem,
         CheckMenuItem=FakeMenuItem,
+        Window=FakeWindow,
+        ScrolledWindow=FakeScrolledWindow,
+        TextBuffer=FakeTextBuffer,
+        TextView=FakeTextView,
+        main=main,
+        main_quit=main_quit,
     )
 
     class AppIndicator:
@@ -225,6 +280,15 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(self._detail_rows_visible(), [True, True, True])
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
 
+    def test_limit_remaining_field_is_used_when_present(self) -> None:
+        data = {
+            "key": {"data": {"limit": 10.0, "limit_remaining": 4.5, "usage": 2.0}},
+            "credits": {"data": {"total_credits": 20.0, "total_usage": 5.0}},
+        }
+        self.ind._update_ui(data, [], [])
+        self.assertEqual(self.ind.key_balance_item.label, "API key remaining: $4.50")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $4.50")
+
     def test_credits_403_falls_back_to_key_remaining(self) -> None:
         self.ind._update_ui(usage_data(credits_403=True), [])
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
@@ -274,6 +338,226 @@ class IndicatorStateTests(unittest.TestCase):
         self.ind._update_ui(usage_data(), [], [])
         self.assertEqual([item.label for item in self.ind._key_items], ["No API keys found"])
         self.assertNotIn(self.ind._keys_placeholder, self.ind.menu.get_children())
+
+    def test_unavailable_balance_when_account_and_key_unknown(self) -> None:
+        self.ind._update_ui(usage_data(key_limit=None, credits_403=True), [])
+        self.assertEqual(self.ind.balance_item.label, "Balance: unavailable")
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
+        self.assertEqual(self.ind._as_amount("not-a-number"), 0.0)
+        self.assertEqual(self.ind._as_amount(None), 0.0)
+
+    # --- poll / refresh / lifecycle / autostart ----------------------------
+
+    def test_poll_success_fetches_all_endpoints_and_updates_ui(self) -> None:
+        def fake_fetch_usage():
+            self.ind._stop.set()
+            return usage_data()
+
+        with mock.patch.object(
+            indicator, "fetch_usage", side_effect=fake_fetch_usage
+        ), mock.patch.object(indicator, "fetch_activity", return_value=[]) as fetch_act, \
+                mock.patch.object(indicator, "fetch_keys", return_value=[]) as fetch_keys:
+            self.ind._poll()
+        fetch_act.assert_called_once_with()
+        fetch_keys.assert_called_once_with()
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
+        self.assertIsNotNone(self.ind._latest_updated_at)
+        self.assertIsNotNone(self.ind._latest_raw)
+        self.assertEqual(self.ind.refresh_item.label, "Refresh now")
+        self.assertTrue(self.ind.refresh_item.get_sensitive())
+
+    def test_poll_credential_error_skips_other_calls(self) -> None:
+        def fake_fetch_usage():
+            self.ind._stop.set()
+            raise CredentialError("store locked", kind="unavailable")
+
+        with mock.patch.object(
+            indicator, "fetch_usage", side_effect=fake_fetch_usage
+        ), mock.patch.object(indicator, "fetch_activity") as fetch_act, \
+                mock.patch.object(indicator, "fetch_keys") as fetch_keys:
+            self.ind._poll()
+        fetch_act.assert_not_called()
+        fetch_keys.assert_not_called()
+        self.assertEqual(self.ind.balance_item.label, "Balance: key store unavailable")
+        self.assertEqual(self.ind._last_error_detail, "store locked")
+
+    def test_poll_fetch_error_and_unexpected_error(self) -> None:
+        for exc, expected_detail in (
+            (indicator.FetchError("HTTP 500: oops"), "HTTP 500: oops"),
+            (RuntimeError("surprise"), "surprise"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                self.ind._stop.clear()
+                self.ind._latest_updated_at = None
+                self.ind._last_balance_text = None
+
+                def fake_fetch_usage(exc=exc):
+                    self.ind._stop.set()
+                    raise exc
+
+                with mock.patch.object(
+                    indicator, "fetch_usage", side_effect=fake_fetch_usage
+                ), mock.patch.object(indicator, "fetch_activity"), \
+                        mock.patch.object(indicator, "fetch_keys"):
+                    self.ind._poll()
+                self.assertEqual(self.ind.balance_item.label, "Balance: fetch failed")
+                self.assertEqual(self.ind._last_error_detail, expected_detail)
+                self.assertEqual(self.ind._status_error, "fetch failed")
+
+    def test_poll_wait_branches_after_successful_fetch(self) -> None:
+        for wake in (True, False):
+            with self.subTest(wake=wake):
+                self.ind._stop.clear()
+                self.ind._refresh_requested.clear()
+                self.ind._latest_updated_at = time.time()
+
+                def fake_wait(timeout, _wake=wake):
+                    self.ind._stop.set()
+                    return _wake
+
+                with mock.patch.object(
+                    indicator, "fetch_usage", return_value=usage_data()
+                ) as fetch_usage, mock.patch.object(
+                    indicator, "fetch_activity", return_value=[]
+                ), mock.patch.object(indicator, "fetch_keys", return_value=[]), \
+                        mock.patch.object(
+                            self.ind._refresh_requested, "wait", side_effect=fake_wait
+                        ):
+                    self.ind._poll()
+                fetch_usage.assert_called_once()
+                self.assertFalse(self.ind._refresh_requested.is_set())
+
+    def test_refresh_state_and_manual_refresh_request(self) -> None:
+        self.ind._set_refresh_state(True)
+        self.assertEqual(self.ind.refresh_item.label, "Refreshing...")
+        self.assertFalse(self.ind.refresh_item.get_sensitive())
+        self.ind._set_refresh_state(False)
+        self.assertEqual(self.ind.refresh_item.label, "Refresh now")
+        self.assertTrue(self.ind.refresh_item.get_sensitive())
+        self.ind._request_refresh()
+        self.assertTrue(self.ind._refresh_requested.is_set())
+        self.assertEqual(self.ind.updated_item.label, "Updated: refreshing...")
+        # When stopped, refresh requests are ignored.
+        self.ind._refresh_requested.clear()
+        self.ind._stop.set()
+        self.ind._request_refresh()
+        self.assertFalse(self.ind._refresh_requested.is_set())
+        self.ind._stop.clear()
+
+    def test_tick_updated_age_states(self) -> None:
+        self.ind._latest_updated_at = None
+        self.assertIs(self.ind._tick_updated_age(), True)
+        self.assertEqual(self.ind.updated_item.label, "Updated: --")
+        self.ind._status_error = "no API key"
+        self.assertEqual(self.ind._tick_updated_age(), True)
+        self.assertEqual(self.ind.updated_item.label, "Updated: no API key")
+        self.ind._latest_updated_at = time.time()
+        self.assertEqual(self.ind._tick_updated_age(), True)
+        self.assertIn("no API key", self.ind.updated_item.label)
+        self.ind._stop.set()
+        self.assertIs(self.ind._tick_updated_age(), False)
+        self.ind._stop.clear()
+
+    def test_show_raw_window_displays_data_and_last_error(self) -> None:
+        self.ind._latest_raw = {"key": {"data": {"usage": 1}}}
+        self.ind._last_error_detail = "HTTP 503: down"
+        self.ind._show_raw(None)
+        win = self.ind._raw_window
+        self.assertEqual(win.title, "OpenRouter Raw Usage (last fetch)")
+        self.assertTrue(win.shown)
+        text = win.children[0].child.buffer.text
+        self.assertIn("Last error: HTTP 503: down", text)
+        self.assertIn('"usage": 1', text)
+
+    def test_show_raw_window_without_data_shows_error_or_placeholder(self) -> None:
+        self.ind._latest_raw = None
+        self.ind._last_error_detail = "no API key"
+        self.ind._show_raw(None)
+        self.assertEqual(self.ind._raw_window.children[0].child.buffer.text, "no API key")
+        self.ind._last_error_detail = None
+        self.ind._show_raw(None)
+        self.assertEqual(self.ind._raw_window.children[0].child.buffer.text, "No data yet")
+
+    def test_quit_and_open_dashboard(self) -> None:
+        with mock.patch.object(indicator.Gtk, "main_quit") as main_quit:
+            self.ind._quit(None)
+        main_quit.assert_called_once_with()
+        with mock.patch.object(indicator.webbrowser, "open") as open_browser:
+            self.ind._open_dashboard(None)
+        open_browser.assert_called_once_with(
+            f"{indicator.OPENROUTER_BASE_URL}/settings/credits"
+        )
+
+    def test_run_starts_thread_and_joins(self) -> None:
+        with mock.patch.object(self.ind._thread, "start") as start, \
+                mock.patch.object(self.ind._thread, "join") as join, \
+                mock.patch.object(
+                    indicator.Gtk, "main", side_effect=lambda: self.ind._stop.set()
+                ):
+            self.ind.run()
+        start.assert_called_once_with()
+        join.assert_called_once_with(timeout=5)
+        self.assertTrue(self.ind._stop.is_set())
+
+    def test_autostart_enabled_returns_false_on_read_error(self) -> None:
+        autostart = Path(self._tmp.name) / "openrouter-tracker.desktop"
+        autostart.write_text("normal\n", encoding="utf-8")
+        with mock.patch.object(indicator, "AUTOSTART_FILE", autostart), \
+                mock.patch.object(Path, "read_text", side_effect=OSError("denied")):
+            self.assertFalse(self.ind._autostart_is_enabled())
+
+    def test_autostart_enabled_variants(self) -> None:
+        autostart = Path(self._tmp.name) / "openrouter-tracker.desktop"
+        with mock.patch.object(indicator, "AUTOSTART_FILE", autostart):
+            autostart.write_text(
+                "[Desktop Entry]\nName=OpenRouter Tracker\n", encoding="utf-8"
+            )
+            self.assertTrue(self.ind._autostart_is_enabled())
+            autostart.write_text("X-GNOME-Autostart-enabled=false\n", encoding="utf-8")
+            self.assertFalse(self.ind._autostart_is_enabled())
+            autostart.write_text("Hidden=true\n", encoding="utf-8")
+            self.assertFalse(self.ind._autostart_is_enabled())
+
+    def test_install_autostart_success_and_failure(self) -> None:
+        with mock.patch.object(indicator.subprocess, "run") as run:
+            self.ind.autostart_item.set_active(True)
+        run.assert_called_once()
+        self.assertEqual(
+            run.call_args.args[0],
+            [sys.executable, str(indicator.PROJECT_ROOT / "install_autostart.py")],
+        )
+        self.assertEqual(self.ind.updated_item.label, "Updated: startup enabled")
+        self.assertTrue(self.ind.autostart_item.get_active())
+
+        with mock.patch.object(
+            indicator.subprocess,
+            "run",
+            side_effect=indicator.subprocess.CalledProcessError(
+                1, ["x"], output="", stderr="denied"
+            ),
+        ):
+            self.ind.autostart_item.set_active(True)
+        self.assertFalse(self.ind.autostart_item.get_active())
+        self.assertEqual(self.ind.updated_item.label, "Updated: startup install failed")
+        self.assertEqual(self.ind._latest_raw, {"autostart_error": "denied"})
+
+    def test_disable_autostart_success_and_failure(self) -> None:
+        autostart = Path(self._tmp.name) / "openrouter-tracker.desktop"
+        autostart.write_text("x", encoding="utf-8")
+        self.ind.autostart_item._active = True
+        with mock.patch.object(indicator, "AUTOSTART_FILE", autostart):
+            self.ind.autostart_item.set_active(False)
+        self.assertFalse(autostart.exists())
+        self.assertEqual(self.ind.updated_item.label, "Updated: startup disabled")
+
+        autostart.write_text("x", encoding="utf-8")
+        self.ind.autostart_item._active = True
+        with mock.patch.object(indicator, "AUTOSTART_FILE", autostart), \
+                mock.patch.object(Path, "unlink", side_effect=OSError("read only")):
+            self.ind.autostart_item.set_active(False)
+        self.assertTrue(self.ind.autostart_item.get_active())
+        self.assertEqual(self.ind.updated_item.label, "Updated: startup disable failed")
+        self.assertEqual(self.ind._latest_raw, {"autostart_error": "read only"})
 
     # --- clickable headers -------------------------------------------------
 
@@ -421,6 +705,50 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[-1].endswith("All 7 models · Total (Dec 21): $2.80"))
         self.assertFalse(any("m1/model" in label or "m2/model" in label for label in labels))
 
+    def test_rerender_replaces_old_rows_and_reinserts_placeholders(self) -> None:
+        keys1 = [{"name": "a", "limit": None, "usage": 1.0}]
+        keys2 = [{"name": "b", "limit": None, "usage": 2.0}]
+        act1 = [{"date": "2026-12-21", "model": "m1", "usage": 1.0}]
+        act2 = [{"date": "2026-12-21", "model": "m2", "usage": 2.0}]
+        self.ind._update_ui(usage_data(), act1, keys1)
+        self.ind._update_ui(usage_data(), act2, keys2)
+        self.assertEqual(
+            [item.label for item in self.ind._key_items],
+            ["b · no key limit · $2.00 used"],
+        )
+        graph_labels = self._last_graph_labels()
+        self.assertEqual(len(graph_labels), 2)
+        self.assertTrue(graph_labels[0].startswith("m2"))
+        self.assertFalse(any("m1" in label for label in graph_labels))
+        # Placeholders are reinserted after having been removed on success.
+        self.ind._render_keys(None, "Keys: gone")
+        self.assertIn(self.ind._keys_placeholder, self.ind.menu.get_children())
+        self.ind._render_usage_graph(None, "Usage: gone")
+        self.assertIn(self.ind._graph_placeholder, self.ind.menu.get_children())
+
+    def test_usage_graph_truncates_long_model_names(self) -> None:
+        activity = [
+            {
+                "date": "2026-12-21",
+                "model": "anthropic/claude-sonnet-4-very-long",
+                "usage": 0.5,
+            }
+        ]
+        self.ind._update_ui(usage_data(), activity, [])
+        labels = self._last_graph_labels()
+        self.assertTrue(labels[0].startswith("anthropic/claude-sonn…"))
+
+    def test_run_entry_point_starts_indicator(self) -> None:
+        import importlib.util
+
+        run_path = Path(__file__).resolve().parent.parent / "run.py"
+        spec = importlib.util.spec_from_file_location("tracker_run_entry", run_path)
+        run_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(run_module)
+        with mock.patch.object(run_module, "OpenRouterIndicator") as cls:
+            self.assertEqual(run_module.main(), 0)
+            cls.return_value.run.assert_called_once_with()
+
     def test_usage_graph_header_is_plain_when_all_models_fit(self) -> None:
         activity = [
             {"date": "2026-12-21", "model": "openai/gpt-4o", "usage": 0.5},
@@ -560,6 +888,40 @@ class KeyBudgetFormattingTests(unittest.TestCase):
             label,
             "trial · $2.50 / $5.00 Total\n    $2.50 remaining · no reset",
         )
+
+    def test_entry_falls_back_when_window_usage_or_remaining_missing(self) -> None:
+        now = _dt.datetime(2026, 12, 22, 14, 0, tzinfo=_dt.timezone.utc)
+        label = self.IND._format_key_entry(
+            {
+                "name": "k",
+                "limit": 10,
+                "limit_remaining": 6.5,
+                "limit_reset": "daily",
+                "usage": 100.0,
+            },
+            now=now,
+        )
+        self.assertTrue(label.startswith("k · $3.50 / $10.00 Daily"))
+        self.assertIn("$6.50 remaining · resets ", label)
+        label2 = self.IND._format_key_entry(
+            {"name": "k2", "limit": 10, "limit_remaining": None, "limit_reset": None, "usage": 4.0}
+        )
+        self.assertEqual(
+            label2,
+            "k2 · $4.00 / $10.00 Total\n    $6.00 remaining · no reset",
+        )
+        label3 = self.IND._format_key_entry(
+            {
+                "name": "k3",
+                "limit": 10,
+                "limit_remaining": None,
+                "limit_reset": "monthly",
+                "usage": 4.0,
+                "usage_monthly": None,
+            }
+        )
+        self.assertTrue(label3.startswith("k3 · $4.00 / $10.00 Monthly"))
+        self.assertIn("$6.00 remaining", label3)
 
     def test_entry_for_unlimited_key_shows_usage_only(self) -> None:
         label = self.IND._format_key_entry(

@@ -121,6 +121,76 @@ class CredentialResolutionTests(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "unavailable")
         self.assertIn("1Password CLI", str(ctx.exception))
 
+    def test_systemd_credential_read_error_falls_through(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"CREDENTIALS_DIRECTORY": tmp, "OPENROUTER_API_KEY": "env-key"},
+                clear=True,
+            ), mock.patch.object(credentials.subprocess, "run") as run:
+                self.assertEqual(get_api_key(), "env-key")
+                run.assert_not_called()
+
+    def test_keyring_lookup_exception_is_unavailable(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(
+                    credentials.shutil, "which", return_value="/usr/bin/secret-tool"
+                ), mock.patch.object(
+                    credentials.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired("secret-tool", 10),
+                ):
+            with self.assertRaises(CredentialError) as ctx:
+                get_api_key()
+        self.assertEqual(ctx.exception.kind, "unavailable")
+        self.assertIn("GNOME Keyring lookup failed", str(ctx.exception))
+
+    def test_onepassword_failure_reason_and_empty_stderr_fallback(self) -> None:
+        def which(name: str):
+            return {"secret-tool": "/usr/bin/secret-tool", "op": "/usr/bin/op"}.get(name)
+
+        for stderr_text, expected in (
+            ("account is locked\n", "account is locked"),
+            ("", "op exit 1"),
+        ):
+            with self.subTest(stderr=stderr_text):
+                credentials.clear_cached_key()
+
+                def fake_run(args, _stderr=stderr_text, **kwargs):
+                    if args[0].endswith("secret-tool"):
+                        return _completed(returncode=1)
+                    return _completed(returncode=1, stderr=_stderr)
+
+                with mock.patch.dict(
+                    os.environ, {"OPENROUTER_OP_REF": "op://Private/item/field"}, clear=True
+                ), mock.patch.object(credentials.shutil, "which", side_effect=which), \
+                        mock.patch.object(credentials.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaises(CredentialError) as ctx:
+                        get_api_key()
+                self.assertEqual(ctx.exception.kind, "unavailable")
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_onepassword_timeout_and_oserror_are_unavailable(self) -> None:
+        def which(name: str):
+            return "/usr/bin/op" if name == "op" else None
+
+        for side_effect, expected in (
+            (subprocess.TimeoutExpired("op", 20), "timed out"),
+            (OSError("boom"), "boom"),
+        ):
+            with self.subTest(side_effect=type(side_effect).__name__):
+                credentials.clear_cached_key()
+                with mock.patch.dict(
+                    os.environ, {"OPENROUTER_OP_REF": "op://Private/item/field"}, clear=True
+                ), mock.patch.object(credentials.shutil, "which", side_effect=which), \
+                        mock.patch.object(
+                            credentials.subprocess, "run", side_effect=side_effect
+                        ):
+                    with self.assertRaises(CredentialError) as ctx:
+                        get_api_key()
+                self.assertEqual(ctx.exception.kind, "unavailable")
+                self.assertIn(expected, str(ctx.exception))
+
     def test_success_is_cached_and_clear_forces_reresolution(self) -> None:
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "first"}, clear=True):
             self.assertEqual(get_api_key(), "first")
@@ -131,6 +201,12 @@ class CredentialResolutionTests(unittest.TestCase):
 
 
 class ConfigKeyHandlingTests(unittest.TestCase):
+    def test_strip_quotes(self) -> None:
+        self.assertEqual(config._strip_quotes('"abc"'), "abc")
+        self.assertEqual(config._strip_quotes("'abc'"), "abc")
+        self.assertEqual(config._strip_quotes("abc"), "abc")
+        self.assertEqual(config._strip_quotes('"'), '"')
+
     def test_key_in_env_file_is_not_exported_to_environment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config_dir = Path(tmp) / ".config" / "openrouter-tracker"

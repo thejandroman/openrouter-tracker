@@ -3,10 +3,40 @@
 A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.ai) credit balance and shows it in a tray menu (the top bar shows only the robot icon).
 
 > Local fork of [HendersonViz/openrouter-tracker](https://github.com/HendersonViz/openrouter-tracker)
-> (branch `local-fork`). Changes: the API key is read from a secret store
-> instead of a plaintext `.env`, failed refreshes keep the last known balance
-> marked stale instead of claiming "No key", and the autostart installer no
-> longer copies `.env`.
+> (pushed to `thejandroman/openrouter-tracker`, `master`). Changes vs. upstream:
+>
+> - **API key from a secret store**: resolved from a systemd credential, the
+>   `OPENROUTER_API_KEY` environment variable, GNOME Keyring (`secret-tool`),
+>   or 1Password (`op read` via `OPENROUTER_OP_REF`), with a deprecated
+>   plaintext `.env` / `config.env` fallback that warns. Env-file keys are no
+>   longer exported to the environment; the resolved key is cached in memory
+>   and cleared on HTTP 401.
+> - **Icon-only top bar**: no balance text next to the robot icon; the balance
+>   lives in the tray menu.
+> - **Simpler balance rows**: `Balance` is the only balance row unless the key
+>   has a spending limit, in which case account balance, API-key remaining, and
+>   key usage rows appear. Removed the static `Model:` row and
+>   `OPENROUTER_DEFAULT_MODEL`.
+> - **Clickable headers**: Balance opens the credits page, Keys opens
+>   `/workspaces/default/keys`, Usage opens `/workspaces/default/activity`.
+> - **Keys section**: per-key budget lines from `GET /api/v1/keys` — spend /
+>   limit for the reset window (Daily / Weekly / Monthly / Total), remaining,
+>   and next reset in local time; unlimited keys show `no key limit · $X used`;
+>   placeholder when the management key lacks API-key read access.
+> - **Usage chart cleanup**: only models with spend above $0.00, most-used
+>   first, capped at top 5 with an explicit `top 5 of N models` header and
+>   `All N models · Total` row when truncated; totals cover the same dates as
+>   the bars; activity datetime strings are normalized; the total row shows a
+>   readable date range instead of weekday initials.
+> - **Failure handling**: failed refreshes mark the balance `(stale)` and show
+>   the error with age; the raw viewer shows the last error; distinct
+>   `no API key`, `key store unavailable`, and `fetch failed` states; a credits
+>   failure no longer breaks the balance refresh.
+> - **Autostart safety**: installer writes only the `.desktop` entry, never
+>   copies `.env`, and restricts a legacy plaintext `config.env` to `0600`.
+> - **Docs and tests**: Arch setup, secret-store and read-only management-key
+>   instructions, updated `AGENTS.md` / `.env.example`, and a headless unittest
+>   suite under `tests/`.
 
 ## Features
 
@@ -200,6 +230,10 @@ You can also manage startup from the tray menu with the `Launch at login` switch
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+The suite runs headless (stubs Gtk/AppIndicator) and covers the API client,
+credential resolution, indicator state/formatting/poll/autostart logic, the
+`run.py` entry point, and the autostart installer.
 
 ## License
 
