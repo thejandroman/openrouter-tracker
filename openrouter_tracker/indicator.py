@@ -470,6 +470,7 @@ class OpenRouterIndicator:
 
     _BLOCKS = " ▁▂▃▄▅▆▇█"  # index 0 (zero) -> space, 1..8 -> rising bars
     _MODEL_COL = 22
+    _MAX_USAGE_MODELS = 5  # keep the menu short; Total still covers all models
 
     def _graph_insert_pos(self) -> int:
         """Position in the menu where new graph rows should be inserted
@@ -563,7 +564,8 @@ class OpenRouterIndicator:
             add_item("No usage in this period")
             return
 
-        for model, total in model_totals:
+        grand_total = sum(t for _, t in model_totals)
+        for model, total in model_totals[: self._MAX_USAGE_MODELS]:
             name = (
                 model
                 if len(model) <= self._MODEL_COL
@@ -574,7 +576,6 @@ class OpenRouterIndicator:
         weekday_initials = "".join(
             _dt.date.fromisoformat(d).strftime("%a")[0] for d in dates
         )
-        grand_total = sum(t for _, t in model_totals)
         add_item(f"{'':<{self._MODEL_COL}} {weekday_initials} Total: ${grand_total:.2f}")
 
     def _request_refresh(self, _item=None) -> None:

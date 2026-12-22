@@ -34,8 +34,9 @@ run.py
            │             1st 00:00); "name · no key limit · $X used" otherwise;
            │             placeholder when the key lacks API-keys read access
            ├── usage chart → last N dates, models with spend > $0.00 only,
-           │                 sorted most used first; row totals use same dates
-           │                 as the bars
+           │                 sorted most used first, top 5 shown
+           │                 (_MAX_USAGE_MODELS; Total covers all models);
+           │                 row totals use same dates as the bars
            └── failure → keep last balance marked "(stale)" or show
                          "Balance: <reason>" if never loaded
 ```

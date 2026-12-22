@@ -384,6 +384,20 @@ class IndicatorStateTests(unittest.TestCase):
         self.ind._update_ui(usage_data(), activity)
         self.assertEqual(self._last_graph_labels(), ["No usage in this period"])
 
+    def test_usage_graph_limits_to_top_five_models(self) -> None:
+        activity = [
+            {"date": "2026-12-21", "model": f"m{i}/model", "usage": i * 0.10}
+            for i in range(1, 8)  # $0.10 .. $0.70
+        ]
+        self.ind._update_ui(usage_data(), activity)
+        labels = self._last_graph_labels()
+        # 5 model rows + the Total row.
+        self.assertEqual(len(labels), 6)
+        for label, i in zip(labels[:5], [7, 6, 5, 4, 3]):
+            self.assertTrue(label.startswith(f"m{i}/model"), label)
+        self.assertTrue(labels[-1].endswith("Total: $2.80"))
+        self.assertFalse(any("m1/model" in label or "m2/model" in label for label in labels))
+
     def test_usage_graph_ignores_models_outside_the_displayed_dates(self) -> None:
         activity = [{"date": "2026-12-01", "model": "old/model", "usage": 2.0}]
         for day in range(2, 9):
