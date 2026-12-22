@@ -51,6 +51,7 @@ run.py
 - **No plaintext key by default** — key comes from GNOME Keyring, 1Password CLI, a systemd credential, or the process environment. Plaintext `.env` keys still work as a deprecated fallback with a warning.
 - **Failures never fake a number or erase a good one** — stale balances are marked `(stale)`; menu shows last refresh age and error reason.
 - **Top bar is icon-only** — balance and details live in the menu; do not reintroduce a panel label.
+- **Fixed menu slots** — dynamic key and usage rows are pre-created (`_key_slots`, `_model_slots`, `_total_item`) and only shown/hidden/relabelled in place. Never insert or remove menu children during refresh: the GNOME AppIndicator extension applies DBusMenu additions asynchronously but child moves synchronously, which scrambles the visible order (e.g. a separator jumps below Quit).
 
 ## Setup (Arch + GNOME, this workstation)
 

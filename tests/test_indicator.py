@@ -325,19 +325,41 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertIn("$9.89 remaining", labels[0])
         self.assertIn("resets ", labels[0])
         self.assertEqual(labels[1], "autogpt · no key limit · $1.18 used")
-        # Displayed directly under the Keys header, in API order.
+        # Displayed directly under the Keys header, in API order and before
+        # the fixed separator that precedes the Usage section.
+        visible = [c.label for c in self.ind.menu.get_children() if c.get_visible()]
+        start = visible.index("Keys") + 1
+        self.assertEqual(visible[start : start + len(labels)], labels)
+        self.assertFalse(self.ind._keys_placeholder.get_visible())
         children = self.ind.menu.get_children()
-        header_index = children.index(self.ind.keys_header_item)
-        displayed = [child.label for child in children[header_index + 1 : header_index + 3]]
-        self.assertEqual(displayed, labels)
+        self.assertLess(
+            children.index(self.ind._key_slots[0]), children.index(self.ind.sep_graph)
+        )
+        self.assertLess(
+            children.index(self.ind.sep_graph), children.index(self.ind.graph_header_item)
+        )
 
     def test_keys_unavailable_placeholder_and_empty_listing(self) -> None:
         self.ind._update_ui(usage_data(), [], None)
         self.assertIn("Keys: unavailable", self.ind._keys_placeholder.label)
         self.assertIn("API keys", self.ind._keys_placeholder.label)
+        self.assertTrue(self.ind._keys_placeholder.get_visible())
+        self.assertEqual(self.ind._key_items, [])
         self.ind._update_ui(usage_data(), [], [])
-        self.assertEqual([item.label for item in self.ind._key_items], ["No API keys found"])
-        self.assertNotIn(self.ind._keys_placeholder, self.ind.menu.get_children())
+        self.assertEqual(self.ind._key_items, [])
+        self.assertEqual(self.ind._keys_placeholder.label, "No API keys found")
+        self.assertTrue(self.ind._keys_placeholder.get_visible())
+
+    def test_keys_overflow_beyond_slot_pool_shows_more_hint(self) -> None:
+        keys = [
+            {"name": f"key{i:02d}", "limit": None, "usage": 1.0} for i in range(25)
+        ]
+        self.ind._update_ui(usage_data(), [], keys)
+        labels = [item.label for item in self.ind._key_items]
+        self.assertEqual(len(labels), self.ind._MAX_KEY_SLOTS)
+        self.assertEqual(labels[-1], "+5 more keys — click Keys to view all")
+        self.assertEqual(labels[0], "key00 · no key limit · $1.00 used")
+        self.assertEqual(labels[-2], "key18 · no key limit · $1.00 used")
 
     def test_unavailable_balance_when_account_and_key_unknown(self) -> None:
         self.ind._update_ui(usage_data(key_limit=None, credits_403=True), [])
@@ -674,10 +696,31 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertFalse(any("zero/model" in label for label in labels))
         # Displayed menu order (what the user sees under the header) must match
         # the sorted order: most-used model first, Total line last.
+        visible = [c.label for c in self.ind.menu.get_children() if c.get_visible()]
+        header_label = self.ind.graph_header_item.label
+        start = visible.index(header_label) + 1
+        self.assertEqual(visible[start : start + len(labels)], labels)
+        self.assertFalse(self.ind._graph_placeholder.get_visible())
+
+    def test_menu_children_stay_fixed_across_updates(self) -> None:
+        # Dynamic rows are stable slots: the menu must not insert/remove
+        # children at refresh time, otherwise the GNOME AppIndicator extension
+        # can apply async DBusMenu additions out of order.
+        before = list(self.ind.menu.get_children())
+        keys = [{"name": "k", "limit": None, "usage": 1.0}]
+        activity = [{"date": "2026-12-21", "model": "m", "usage": 0.5}]
+        self.ind._update_ui(usage_data(), activity, keys)
+        self.ind._update_ui(usage_data(), activity, keys)
+        self.assertEqual(self.ind.menu.get_children(), before)
         children = self.ind.menu.get_children()
-        header_index = children.index(self.ind.graph_header_item)
-        displayed = [child.label for child in children[header_index + 1 : header_index + 4]]
-        self.assertEqual(displayed, labels)
+        self.assertEqual(children[-1], self.ind.quit_item)
+        self.assertNotEqual(children[-2], self.ind.sep_graph)
+        self.assertLess(
+            children.index(self.ind.keys_header_item), children.index(self.ind.sep_graph)
+        )
+        self.assertLess(
+            children.index(self.ind.sep_graph), children.index(self.ind.graph_header_item)
+        )
 
     def test_usage_graph_with_only_zero_usage_says_no_usage(self) -> None:
         activity = [
@@ -685,7 +728,9 @@ class IndicatorStateTests(unittest.TestCase):
             {"date": "2026-12-21", "model": "zero/two", "usage": 0.003},
         ]
         self.ind._update_ui(usage_data(), activity)
-        self.assertEqual(self._last_graph_labels(), ["No usage in this period"])
+        self.assertEqual(self._last_graph_labels(), [])
+        self.assertEqual(self.ind._graph_placeholder.label, "No usage in this period")
+        self.assertTrue(self.ind._graph_placeholder.get_visible())
 
     def test_usage_graph_limits_to_top_five_models(self) -> None:
         activity = [
@@ -720,11 +765,18 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(len(graph_labels), 2)
         self.assertTrue(graph_labels[0].startswith("m2"))
         self.assertFalse(any("m1" in label for label in graph_labels))
-        # Placeholders are reinserted after having been removed on success.
+        # Placeholders are shown again when data is unavailable and all slots
+        # are hidden.
         self.ind._render_keys(None, "Keys: gone")
-        self.assertIn(self.ind._keys_placeholder, self.ind.menu.get_children())
+        self.assertTrue(self.ind._keys_placeholder.get_visible())
+        self.assertEqual(self.ind._keys_placeholder.label, "Keys: gone")
+        self.assertEqual(self.ind._key_items, [])
         self.ind._render_usage_graph(None, "Usage: gone")
-        self.assertIn(self.ind._graph_placeholder, self.ind.menu.get_children())
+        self.assertTrue(self.ind._graph_placeholder.get_visible())
+        self.assertEqual(self.ind._graph_placeholder.label, "Usage: gone")
+        self.assertEqual(self.ind._graph_items, [])
+        self.assertFalse(any(slot.get_visible() for slot in self.ind._model_slots))
+        self.assertFalse(self.ind._total_item.get_visible())
 
     def test_usage_graph_truncates_long_model_names(self) -> None:
         activity = [
@@ -796,7 +848,9 @@ class IndicatorStateTests(unittest.TestCase):
             {"date": None, "model": "x/z", "usage": 2.0},
         ]
         self.ind._update_ui(usage_data(), activity)
-        self.assertEqual(self._last_graph_labels(), ["Usage graph: no data in range"])
+        self.assertEqual(self._last_graph_labels(), [])
+        self.assertEqual(self.ind._graph_placeholder.label, "Usage graph: no data in range")
+        self.assertTrue(self.ind._graph_placeholder.get_visible())
 
 
 class KeyBudgetFormattingTests(unittest.TestCase):

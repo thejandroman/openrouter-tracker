@@ -34,6 +34,14 @@ AUTOSTART_FILE = Path.home() / ".config" / "autostart" / "openrouter-tracker.des
 class OpenRouterIndicator:
     """Simple top-bar credit indicator."""
 
+    # Dynamic rows (keys and usage models) are pre-created in the menu and
+    # shown/hidden + relabelled in place rather than inserted/removed on each
+    # refresh. Inserting/removing children changes DBusMenu positions, and the
+    # GNOME AppIndicator extension applies additions asynchronously while it
+    # applies moves synchronously, which can scramble the menu order (e.g. a
+    # separator ending up at the bottom).
+    _MAX_KEY_SLOTS = 20
+
     def __init__(self) -> None:
         self.indicator = AppIndicator3.Indicator.new(
             "openrouter-tracker",
@@ -76,10 +84,18 @@ class OpenRouterIndicator:
         self.keys_header_item.connect("activate", self._open_keys)
         self.menu.append(self.keys_header_item)
 
-        self._key_items: list[Gtk.MenuItem] = []
         self._keys_placeholder = Gtk.MenuItem(label="Keys: loading...")
         self._keys_placeholder.set_sensitive(False)
         self.menu.append(self._keys_placeholder)
+
+        self._key_slots: list[Gtk.MenuItem] = []
+        for _ in range(self._MAX_KEY_SLOTS):
+            slot = Gtk.MenuItem(label="")
+            slot.set_sensitive(False)
+            slot.set_visible(False)
+            self.menu.append(slot)
+            self._key_slots.append(slot)
+        self._key_items: list[Gtk.MenuItem] = []
 
         self.sep_graph = Gtk.SeparatorMenuItem()
         self.menu.append(self.sep_graph)
@@ -92,6 +108,19 @@ class OpenRouterIndicator:
         self._graph_placeholder = Gtk.MenuItem(label="Usage graph: loading...")
         self._graph_placeholder.set_sensitive(False)
         self.menu.append(self._graph_placeholder)
+
+        self._model_slots: list[Gtk.MenuItem] = []
+        for _ in range(self._MAX_USAGE_MODELS):
+            slot = Gtk.MenuItem(label="")
+            slot.set_sensitive(False)
+            slot.set_visible(False)
+            self.menu.append(slot)
+            self._model_slots.append(slot)
+
+        self._total_item = Gtk.MenuItem(label="")
+        self._total_item.set_sensitive(False)
+        self._total_item.set_visible(False)
+        self.menu.append(self._total_item)
 
         self.updated_item = Gtk.MenuItem(label="Updated: --")
         self.updated_item.set_sensitive(False)
@@ -122,6 +151,14 @@ class OpenRouterIndicator:
         self.menu.append(self.quit_item)
 
         self.menu.show_all()
+        # show_all() marks every child visible again; re-apply the initial
+        # hidden state for rows that should only appear once data arrives.
+        self._set_key_detail_rows_visible(False)
+        for slot in self._key_slots:
+            slot.set_visible(False)
+        for slot in self._model_slots:
+            slot.set_visible(False)
+        self._total_item.set_visible(False)
 
         self._latest_raw: dict | None = None
         self._latest_updated_at: float | None = None
@@ -444,90 +481,69 @@ class OpenRouterIndicator:
             f"    ${remaining_value:.2f} remaining · {reset_text}"
         )
 
-    def _keys_insert_pos(self) -> int:
-        children = self.menu.get_children()
-        try:
-            return children.index(self.keys_header_item) + 1
-        except ValueError:
-            return len(children)
+    def _hide_key_slots(self) -> None:
+        for slot in self._key_slots:
+            slot.set_visible(False)
+        self._key_items = []
 
     def _render_keys(
         self,
         keys: list[dict] | None,
         unavailable_text: str = "Keys: unavailable",
     ) -> None:
-        for item in self._key_items:
-            self.menu.remove(item)
-        self._key_items = []
-
-        def add_item(label: str) -> None:
-            item = Gtk.MenuItem(label=label)
-            item.set_sensitive(False)
-            self.menu.insert(item, self._keys_insert_pos() + len(self._key_items))
-            item.show()
-            self._key_items.append(item)
-
         if keys is None:
+            self._hide_key_slots()
             self._keys_placeholder.set_label(unavailable_text)
-            if self._keys_placeholder.get_parent() is None:
-                self.menu.insert(self._keys_placeholder, self._keys_insert_pos())
-                self._keys_placeholder.show()
+            self._keys_placeholder.set_visible(True)
             return
 
-        if self._keys_placeholder.get_parent() is not None:
-            self.menu.remove(self._keys_placeholder)
-
+        self._keys_placeholder.set_visible(False)
         if not keys:
-            add_item("No API keys found")
+            self._hide_key_slots()
+            self._keys_placeholder.set_label("No API keys found")
+            self._keys_placeholder.set_visible(True)
             return
 
-        for key in keys:
-            add_item(self._format_key_entry(key))
+        self._hide_key_slots()
+        limit = self._MAX_KEY_SLOTS
+        overflow = len(keys) - limit
+        if overflow > 0:
+            # Keep the last visible slot for a "more keys" hint.
+            limit -= 1
+        for slot, key in zip(self._key_slots[:limit], keys):
+            slot.set_label(self._format_key_entry(key))
+            slot.set_visible(True)
+        if overflow > 0:
+            extra = self._key_slots[limit]
+            extra.set_label(f"+{overflow} more keys — click Keys to view all")
+            extra.set_visible(True)
+        self._key_items = [slot for slot in self._key_slots if slot.get_visible()]
 
     _BLOCKS = " ▁▂▃▄▅▆▇█"  # index 0 (zero) -> space, 1..8 -> rising bars
     _MODEL_COL = 22
     _MAX_USAGE_MODELS = 5  # keep the menu short; Total still covers all models
-
-    def _graph_insert_pos(self) -> int:
-        """Position in the menu where new graph rows should be inserted
-        (immediately after the graph header)."""
-        children = self.menu.get_children()
-        try:
-            return children.index(self.graph_header_item) + 1
-        except ValueError:
-            return len(children)
 
     def _render_usage_graph(
         self,
         activity: list[dict] | None,
         unavailable_text: str = "Usage graph: unavailable (needs management key)",
     ) -> None:
-        """Rebuild the inline barchart menu items (last N days, per model)."""
-        for item in self._graph_items:
-            self.menu.remove(item)
+        """Update the inline barchart rows (last N days, per model)."""
+        self.graph_header_item.set_label(f"Usage (last {USAGE_GRAPH_DAYS} days)")
+        for slot in self._model_slots:
+            slot.set_visible(False)
+        self._total_item.set_visible(False)
         self._graph_items = []
 
-        def add_item(label: str) -> None:
-            item = Gtk.MenuItem(label=label)
-            item.set_sensitive(False)
-            # Append below the rows already added (not at a fixed position),
-            # so the first row added -- the most-used model -- is displayed at
-            # the top, directly under the header.
-            self.menu.insert(item, self._graph_insert_pos() + len(self._graph_items))
-            item.show()
-            self._graph_items.append(item)
-
-        self.graph_header_item.set_label(f"Usage (last {USAGE_GRAPH_DAYS} days)")
+        def show_placeholder(text: str) -> None:
+            self._graph_placeholder.set_label(text)
+            self._graph_placeholder.set_visible(True)
 
         if not activity:
-            self._graph_placeholder.set_label(unavailable_text)
-            if self._graph_placeholder.get_parent() is None:
-                self.menu.insert(self._graph_placeholder, self._graph_insert_pos())
-                self._graph_placeholder.show()
+            show_placeholder(unavailable_text)
             return
 
-        if self._graph_placeholder.get_parent() is not None:
-            self.menu.remove(self._graph_placeholder)
+        self._graph_placeholder.set_visible(False)
 
         per_model: dict[str, dict[str, float]] = {}
         all_dates: set[str] = set()
@@ -543,7 +559,7 @@ class OpenRouterIndicator:
 
         dates = sorted(all_dates)[-USAGE_GRAPH_DAYS:]
         if not dates:
-            add_item("Usage graph: no data in range")
+            show_placeholder("Usage graph: no data in range")
             return
 
         max_val = max(
@@ -577,7 +593,7 @@ class OpenRouterIndicator:
             (m, t) for m, t in model_totals if t > 0 and f"{t:.2f}" != "0.00"
         ]
         if not model_totals:
-            add_item("No usage in this period")
+            show_placeholder("No usage in this period")
             return
 
         grand_total = sum(t for _, t in model_totals)
@@ -587,13 +603,18 @@ class OpenRouterIndicator:
                 f"Usage — top {self._MAX_USAGE_MODELS} of {len(model_totals)} models "
                 f"(last {USAGE_GRAPH_DAYS} days)"
             )
-        for model, total in model_totals[: self._MAX_USAGE_MODELS]:
+        visible_rows: list[Gtk.MenuItem] = []
+        for slot, (model, total) in zip(
+            self._model_slots, model_totals[: self._MAX_USAGE_MODELS]
+        ):
             name = (
                 model
                 if len(model) <= self._MODEL_COL
                 else model[: self._MODEL_COL - 1] + "…"
             )
-            add_item(f"{name:<{self._MODEL_COL}} {bar_for(per_model[model])} ${total:.2f}")
+            slot.set_label(f"{name:<{self._MODEL_COL}} {bar_for(per_model[model])} ${total:.2f}")
+            slot.set_visible(True)
+            visible_rows.append(slot)
 
         date_range = self._format_date_range(dates)
         total_text = (
@@ -601,7 +622,10 @@ class OpenRouterIndicator:
             if truncated
             else f"Total ({date_range}): ${grand_total:.2f}"
         )
-        add_item(f"{'':<{self._MODEL_COL}} {total_text}")
+        self._total_item.set_label(f"{'':<{self._MODEL_COL}} {total_text}")
+        self._total_item.set_visible(True)
+        visible_rows.append(self._total_item)
+        self._graph_items = visible_rows
 
     def _request_refresh(self, _item=None) -> None:
         if self._stop.is_set():
