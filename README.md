@@ -11,7 +11,7 @@ A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.
 ## Features
 
 - **Live credit balance** in the top panel (`$12.34` style)
-- **Click** the tray icon to see account balance, API-key remaining, key usage, a 7-day per-model usage chart, and your configured model
+- **Click** the tray icon to see account balance, API-key remaining, key usage, a 7-day per-model usage chart (needs a Management key; otherwise marked unavailable), and your configured model
 - **Manual refresh** from the tray menu when you want an immediate balance update
 - **Auto-refresh** every 5 minutes by default (configurable via env)
 - **Combined balance view** showing account credits, API-key remaining, and the lower effective amount in the tray
@@ -77,7 +77,7 @@ sudo apt install gcc pkg-config python3-dev libgtk-3-dev \
 
 > If `gir1.2-ayatanaappindicator3-0.1` is not found, try `gir1.2-appindicator3-0.1`.
 
-On Arch Linux (this workstation — nothing extra was needed):
+On Arch Linux (this workstation — these packages are already installed, so you can skip this command):
 
 ```bash
 sudo pacman -S --needed gnome-shell-extension-appindicator libappindicator \
@@ -101,7 +101,9 @@ pip install -r requirements.txt
 ### 3. Store your API key
 
 See [Providing the API key](#providing-the-api-key) above. There is no `.env`
-to create for the key.
+to create for the key. Until a key is stored the top bar shows `No key`; after
+storing it, choose **Refresh now** from the tray menu (or wait for the next
+5-minute poll) — no restart needed.
 
 ### 4. Run
 
@@ -143,7 +145,7 @@ It does **not** copy `.env` or any key. If an older version left a plaintext
 key in `~/.config/openrouter-tracker/config.env`, the installer restricts that
 file to `0600`; move the key to GNOME Keyring and remove the line when you can.
 
-You can also manage startup from the tray menu with the `Launch at login` switch. Its checked state reflects whether the autostart launcher is enabled.
+You can also manage startup from the tray menu with the `Launch at login` switch. Its checked state reflects whether the autostart launcher is enabled. The launcher stores this checkout's absolute path, so rerun `python3 install_autostart.py` if you move or rename the folder.
 
 ## Project Layout
 
