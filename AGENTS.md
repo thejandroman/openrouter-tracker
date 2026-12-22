@@ -8,7 +8,7 @@
 |-------|---------|----------------|
 | Entry point | `run.py` | Instantiates indicator, installs Ctrl-C handler, starts GTK main loop |
 | Indicator UI | `openrouter_tracker/indicator.py` | AppIndicator3 tray icon, menu, usage chart, stale/failure display, raw-data window |
-| API Client | `openrouter_tracker/api.py` | `GET /api/v1/key` key/credit fetch, `GET /api/v1/credits` account credits, `GET /api/v1/activity` per-model daily usage; raises `FetchError` / `CredentialError` |
+| API Client | `openrouter_tracker/api.py` | `GET /api/v1/key` key/credit fetch, `GET /api/v1/credits` account credits, `GET /api/v1/keys` per-key limits/usage (management key with API-key read access), `GET /api/v1/activity` per-model daily usage; raises `FetchError` / `CredentialError` |
 | Credentials | `openrouter_tracker/credentials.py` | Resolves the API key from systemd credential → env → GNOME Keyring (`secret-tool`) → 1Password (`op read`) → legacy `.env` fallback; caches the key in memory |
 | Config | `openrouter_tracker/config.py` | Env-driven defaults (`REFRESH_INTERVAL`, `USAGE_GRAPH_DAYS`, `OPENROUTER_OP_REF`); records legacy plaintext key lines in `LEGACY_KEY_FILES` instead of exporting them |
 | Autostart | `install_autostart.py` | Writes only `~/.config/autostart/openrouter-tracker.desktop`; never copies keys |
@@ -26,6 +26,13 @@ run.py
            ├── success → Balance line = min(account balance, key remaining);
            │             account/key breakdown rows visible only when the key
            │             has a limit (hidden for management/unlimited keys)
+           ├── keys section → GET /api/v1/keys, one item per key:
+           │             "name · $spend / $limit Monthly\n    $remaining
+           │             remaining · resets <local time>" when limit is set
+           │             (spend = usage_daily/weekly/monthly per limit_reset;
+           │             reset windows are UTC: daily 00:00, Monday 00:00,
+           │             1st 00:00); "name · no key limit · $X used" otherwise;
+           │             placeholder when the key lacks API-keys read access
            ├── usage chart → last N dates, models with spend > $0.00 only,
            │                 sorted most used first; row totals use same dates
            │                 as the bars
@@ -70,6 +77,9 @@ Tests: `python3 -m unittest discover -s tests -v` (stubs `gi`; no display requir
   - Returns: `{ data: { limit, limit_remaining, usage, ... } }`
 - **OpenRouter Credits endpoint**: `GET https://openrouter.ai/api/v1/credits`
   - Returns: `{ data: { total_credits, total_usage } }` (account-level)
+- **OpenRouter Keys endpoint**: `GET https://openrouter.ai/api/v1/keys`
+  - Returns: `{ data: [ { hash, name, label, disabled, limit, limit_remaining, limit_reset, usage, usage_daily, usage_weekly, usage_monthly, ... } ] }` (Management key with API-key read access required; disabled and expired keys excluded by default)
+  - `limit_reset` is `daily`, `weekly`, `monthly`, or `null` (total/no reset); reset windows roll over at 00:00 UTC (weekly on Monday, monthly on the 1st)
 - **OpenRouter Activity endpoint**: `GET https://openrouter.ai/api/v1/activity`
   - Returns: `{ data: [ { date, model, usage, requests, prompt_tokens, ... } ] }` (last 30 completed UTC days; Management key required)
 - **Docs**: https://openrouter.ai/docs

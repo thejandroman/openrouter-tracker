@@ -4,6 +4,7 @@ Runs headless: no display, GNOME Shell, or PyGObject needed.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import sys
 import tempfile
 import time
@@ -193,7 +194,7 @@ class IndicatorStateTests(unittest.TestCase):
 
     def test_no_balance_label_is_set_in_the_top_bar(self) -> None:
         self.ind._update_ui(usage_data(), [])
-        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, None, "timed out")
         self.ind._update_ui(usage_data(), [])
         self.assertEqual(self.ind.indicator.labels, [])
 
@@ -230,11 +231,55 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(self.ind.account_balance_item.label, "Account balance: unavailable")
         self.assertEqual(self._detail_rows_visible(), [True, True, True])
 
+    # --- per-key budget lines ---------------------------------------------
+
+    def test_keys_section_lists_each_key_with_budget_info(self) -> None:
+        keys = [
+            {
+                "name": "openwork",
+                "hash": "ebbbbbbbbbbb",
+                "limit": 10.0,
+                "limit_remaining": 9.89,
+                "limit_reset": "monthly",
+                "usage": 0.109,
+                "usage_monthly": 0.109,
+            },
+            {
+                "name": "autogpt",
+                "hash": "1f8aaaa",
+                "limit": None,
+                "limit_remaining": None,
+                "limit_reset": None,
+                "usage": 1.18,
+            },
+        ]
+        self.ind._update_ui(usage_data(), [], keys)
+        labels = [item.label for item in self.ind._key_items]
+        self.assertEqual(len(labels), 2)
+        self.assertIn("openwork", labels[0])
+        self.assertIn("$0.11 / $10.00 Monthly", labels[0])
+        self.assertIn("$9.89 remaining", labels[0])
+        self.assertIn("resets ", labels[0])
+        self.assertEqual(labels[1], "autogpt · no key limit · $1.18 used")
+        # Displayed directly under the Keys header, in API order.
+        children = self.ind.menu.get_children()
+        header_index = children.index(self.ind.keys_header_item)
+        displayed = [child.label for child in children[header_index + 1 : header_index + 3]]
+        self.assertEqual(displayed, labels)
+
+    def test_keys_unavailable_placeholder_and_empty_listing(self) -> None:
+        self.ind._update_ui(usage_data(), [], None)
+        self.assertIn("Keys: unavailable", self.ind._keys_placeholder.label)
+        self.assertIn("API keys", self.ind._keys_placeholder.label)
+        self.ind._update_ui(usage_data(), [], [])
+        self.assertEqual([item.label for item in self.ind._key_items], ["No API keys found"])
+        self.assertNotIn(self.ind._keys_placeholder, self.ind.menu.get_children())
+
     # --- failure states ----------------------------------------------------
 
     def test_fetch_failure_after_success_marks_balance_stale(self) -> None:
         self.ind._update_ui(usage_data(), [])
-        self.ind._update_ui(None, None, None, "HTTP 503: Service Unavailable")
+        self.ind._update_ui(None, None, None, None, "HTTP 503: Service Unavailable")
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
         self.assertEqual(self.ind.account_balance_item.label, "Account balance: $15.00")
         self.assertEqual(self.ind._status_error, "fetch failed")
@@ -244,7 +289,7 @@ class IndicatorStateTests(unittest.TestCase):
     def test_credential_failure_after_success_marks_balance_stale(self) -> None:
         self.ind._update_ui(usage_data(), [])
         self.ind._update_ui(
-            None, None, CredentialError("keyring locked", kind="unavailable"), None
+            None, None, None, CredentialError("keyring locked", kind="unavailable"), None
         )
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
         self.assertEqual(self.ind._status_error, "key store unavailable")
@@ -252,14 +297,18 @@ class IndicatorStateTests(unittest.TestCase):
 
     def test_repeated_failures_do_not_stack_stale_suffix(self) -> None:
         self.ind._update_ui(usage_data(), [])
-        self.ind._update_ui(None, None, None, "timed out")
-        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, None, "timed out")
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
 
     def test_not_configured_first_run(self) -> None:
         self.ind._latest_updated_at = None
         self.ind._update_ui(
-            None, None, CredentialError("No OpenRouter API key found.", kind="not_configured"), None
+            None,
+            None,
+            None,
+            CredentialError("No OpenRouter API key found.", kind="not_configured"),
+            None,
         )
         self.assertEqual(self.ind.balance_item.label, "Balance: no API key")
         self.assertEqual(self._detail_rows_visible(), [False, False, False])
@@ -269,7 +318,7 @@ class IndicatorStateTests(unittest.TestCase):
     def test_key_store_unavailable_first_run(self) -> None:
         self.ind._latest_updated_at = None
         self.ind._update_ui(
-            None, None, CredentialError("1Password is locked", kind="unavailable"), None
+            None, None, None, CredentialError("1Password is locked", kind="unavailable"), None
         )
         self.assertEqual(self.ind.balance_item.label, "Balance: key store unavailable")
         self.assertEqual(self._detail_rows_visible(), [False, False, False])
@@ -278,7 +327,7 @@ class IndicatorStateTests(unittest.TestCase):
 
     def test_offline_first_run(self) -> None:
         self.ind._latest_updated_at = None
-        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, None, "timed out")
         self.assertEqual(self.ind.balance_item.label, "Balance: fetch failed")
         self.assertEqual(self._detail_rows_visible(), [False, False, False])
         self.assertEqual(self.ind.updated_item.label, "Updated: fetch failed")
@@ -286,7 +335,7 @@ class IndicatorStateTests(unittest.TestCase):
 
     def test_recovery_clears_stale_marker_and_error(self) -> None:
         self.ind._update_ui(usage_data(), [])
-        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, None, "timed out")
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
         self.ind._update_ui(usage_data(key_limit=3.0, key_usage=1.0), [])
         self.assertEqual(self.ind.balance_item.label, "Balance: $2.00")
@@ -349,6 +398,79 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[0].endswith("$0.10"))
         self.assertTrue(labels[1].endswith("Total: $0.10"))
         self.assertFalse(any("old/model" in label for label in labels))
+
+
+class KeyBudgetFormattingTests(unittest.TestCase):
+    IND = indicator.OpenRouterIndicator
+
+    def test_next_reset_daily_weekly_monthly_in_utc(self) -> None:
+        now = _dt.datetime(2026, 12, 22, 14, 30, tzinfo=_dt.timezone.utc)  # Tuesday
+        self.assertEqual(
+            self.IND._next_reset_at("daily", now).astimezone(_dt.timezone.utc),
+            _dt.datetime(2026, 12, 23, tzinfo=_dt.timezone.utc),
+        )
+        self.assertEqual(
+            self.IND._next_reset_at("weekly", now).astimezone(_dt.timezone.utc),
+            _dt.datetime(2026, 12, 28, tzinfo=_dt.timezone.utc),
+        )
+        self.assertEqual(
+            self.IND._next_reset_at("monthly", now).astimezone(_dt.timezone.utc),
+            _dt.datetime(2027, 1, 1, tzinfo=_dt.timezone.utc),
+        )
+        # A reset on a Monday rolls to the following Monday, not today.
+        monday = _dt.datetime(2026, 12, 28, 8, 0, tzinfo=_dt.timezone.utc)
+        self.assertEqual(
+            self.IND._next_reset_at("weekly", monday).astimezone(_dt.timezone.utc),
+            _dt.datetime(2027, 1, 4, tzinfo=_dt.timezone.utc),
+        )
+        self.assertIsNone(self.IND._next_reset_at(None, now))
+
+    def test_entry_for_limited_key_uses_window_usage_and_remaining(self) -> None:
+        now = _dt.datetime(2026, 12, 22, 14, 30, tzinfo=_dt.timezone.utc)
+        label = self.IND._format_key_entry(
+            {
+                "name": "openwork",
+                "limit": 10,
+                "limit_remaining": 9.891,
+                "limit_reset": "monthly",
+                "usage": 50.0,
+                "usage_monthly": 0.109,
+            },
+            now=now,
+        )
+        lines = label.split("\n")
+        self.assertEqual(lines[0], "openwork · $0.11 / $10.00 Monthly")
+        expected_reset = self.IND._format_local_datetime(
+            _dt.datetime(2027, 1, 1, tzinfo=_dt.timezone.utc).astimezone()
+        )
+        self.assertEqual(lines[1], f"    $9.89 remaining · resets {expected_reset}")
+
+    def test_entry_for_total_limit_says_no_reset(self) -> None:
+        label = self.IND._format_key_entry(
+            {
+                "name": "trial",
+                "limit": 5,
+                "limit_remaining": 2.5,
+                "limit_reset": None,
+                "usage": 2.5,
+            }
+        )
+        self.assertEqual(
+            label,
+            "trial · $2.50 / $5.00 Total\n    $2.50 remaining · no reset",
+        )
+
+    def test_entry_for_unlimited_key_shows_usage_only(self) -> None:
+        label = self.IND._format_key_entry(
+            {"name": "pi", "limit": None, "limit_remaining": None, "limit_reset": None, "usage": 0.849}
+        )
+        self.assertEqual(label, "pi · no key limit · $0.85 used")
+
+    def test_entry_falls_back_to_hash_when_name_missing(self) -> None:
+        label = self.IND._format_key_entry(
+            {"hash": "abcdef1234567890", "limit": None, "usage": 0}
+        )
+        self.assertEqual(label, "key abcdef12 · no key limit · $0.00 used")
 
 
 if __name__ == "__main__":

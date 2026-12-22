@@ -56,6 +56,29 @@ def fetch_usage() -> dict[str, Any]:
     }
 
 
+def fetch_keys() -> list[dict[str, Any]] | None:
+    """Fetch the account's API keys with their limits and usage.
+
+    Requires a Management key that can read API keys (``API keys -> Read
+    Only`` for a Custom key; HTTP 403 otherwise). Returns ``None`` if the
+    request failed or the key lacks access, or the list of key objects
+    (possibly empty).
+    """
+    try:
+        data = _fetch_json("/api/v1/keys", optional=True)
+    except (CredentialError, FetchError):
+        return None
+    if isinstance(data, dict):
+        if "error" in data:
+            return None
+        rows = data.get("data")
+    else:
+        rows = data
+    if not isinstance(rows, list):
+        return None
+    return [row for row in rows if isinstance(row, dict)]
+
+
 def fetch_activity() -> list[dict[str, Any]] | None:
     """Fetch per-model, per-day activity rows for the last 30 completed UTC days.
 

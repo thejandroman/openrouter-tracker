@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """AppIndicator for displaying OpenRouter credit status."""
+import datetime as _dt
 import json
 from pathlib import Path
 import subprocess
@@ -18,7 +19,7 @@ except (ValueError, ImportError):
     from gi.repository import AppIndicator3  # type: ignore[attr-defined]
 from gi.repository import Gtk, GLib  # type: ignore[attr-defined]
 
-from openrouter_tracker.api import FetchError, fetch_activity, fetch_usage
+from openrouter_tracker.api import FetchError, fetch_activity, fetch_keys, fetch_usage
 from openrouter_tracker.credentials import CredentialError
 from openrouter_tracker.config import (
     OPENROUTER_BASE_URL,
@@ -67,6 +68,18 @@ class OpenRouterIndicator:
         self.spent_item = Gtk.MenuItem(label="API key usage: --")
         self.spent_item.set_sensitive(False)
         self.menu.append(self.spent_item)
+
+        self.sep_keys = Gtk.SeparatorMenuItem()
+        self.menu.append(self.sep_keys)
+
+        self.keys_header_item = Gtk.MenuItem(label="Keys")
+        self.keys_header_item.set_sensitive(False)
+        self.menu.append(self.keys_header_item)
+
+        self._key_items: list[Gtk.MenuItem] = []
+        self._keys_placeholder = Gtk.MenuItem(label="Keys: loading...")
+        self._keys_placeholder.set_sensitive(False)
+        self.menu.append(self._keys_placeholder)
 
         self.sep_graph = Gtk.SeparatorMenuItem()
         self.menu.append(self.sep_graph)
@@ -161,7 +174,7 @@ class OpenRouterIndicator:
     def _poll(self) -> None:
         while not self._stop.is_set():
             GLib.idle_add(self._set_refresh_state, True)
-            data = activity = None
+            data = activity = keys = None
             credential_error: CredentialError | None = None
             fetch_error: str | None = None
             try:
@@ -173,13 +186,14 @@ class OpenRouterIndicator:
             except Exception as exc:  # keep the indicator alive on surprises
                 fetch_error = str(exc) or exc.__class__.__name__
             if data is not None:
-                # None here means the activity call itself failed; [] means the
-                # key simply has no management access.
+                # None means the call itself failed; [] means the key simply
+                # lacks the management permission for that endpoint.
                 activity = fetch_activity()
+                keys = fetch_keys()
                 self._latest_raw = data
                 self._latest_updated_at = time.time()
             GLib.idle_add(
-                self._update_ui, data, activity, credential_error, fetch_error
+                self._update_ui, data, activity, keys, credential_error, fetch_error
             )
             GLib.idle_add(self._set_refresh_state, False)
 
@@ -240,6 +254,7 @@ class OpenRouterIndicator:
 
         self.balance_item.set_label(f"Balance: {short}")
         self._set_key_detail_rows_visible(False)
+        self._render_keys(None, "Keys: unavailable (no data yet)")
         self._render_usage_graph(None, "Usage graph: unavailable (no data yet)")
         self._tick_updated_age()
 
@@ -247,6 +262,7 @@ class OpenRouterIndicator:
         self,
         data: dict | None,
         activity: list[dict] | None = None,
+        keys: list[dict] | None = None,
         credential_error: CredentialError | None = None,
         fetch_error: str | None = None,
     ) -> bool:
@@ -291,6 +307,10 @@ class OpenRouterIndicator:
                 f"API key usage: {self._format_currency(key_usage)}"
             )
 
+        self._render_keys(
+            keys,
+            "Keys: unavailable (needs management key with API keys -> Read Only)",
+        )
         self._render_usage_graph(
             activity,
             "Usage graph: unavailable (fetch failed)"
@@ -299,6 +319,135 @@ class OpenRouterIndicator:
         )
         self._tick_updated_age()
         return False
+
+    # --- per-key budget lines ---------------------------------------------
+
+    @staticmethod
+    def _next_reset_at(
+        interval: str | None, now: _dt.datetime | None = None
+    ) -> _dt.datetime | None:
+        """Local datetime of the next reset for a limit_reset interval.
+
+        OpenRouter windows are UTC: daily at 00:00 UTC, weekly on Monday
+        00:00 UTC, monthly on the 1st at 00:00 UTC.
+        """
+        if interval not in {"daily", "weekly", "monthly"}:
+            return None
+        now_utc = (now or _dt.datetime.now(_dt.timezone.utc)).astimezone(
+            _dt.timezone.utc
+        )
+        if interval == "daily":
+            nxt = now_utc + _dt.timedelta(days=1)
+            nxt = nxt.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif interval == "weekly":
+            days_ahead = 7 - now_utc.weekday()
+            nxt = (now_utc + _dt.timedelta(days=days_ahead)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+        else:
+            year = now_utc.year + (1 if now_utc.month == 12 else 0)
+            month = 1 if now_utc.month == 12 else now_utc.month + 1
+            nxt = now_utc.replace(
+                year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0
+            )
+        return nxt.astimezone()
+
+    @staticmethod
+    def _format_local_datetime(value: _dt.datetime) -> str:
+        local = value.astimezone()
+        hour12 = local.hour % 12 or 12
+        ampm = "AM" if local.hour < 12 else "PM"
+        return f"{local:%b} {local.day}, {local.year} {hour12}:{local.minute:02d} {ampm}"
+
+    @classmethod
+    def _format_key_entry(
+        cls, key: dict, now: _dt.datetime | None = None
+    ) -> str:
+        """Two-line menu label for one API key: name + budget information."""
+        name = str(key.get("name") or key.get("label") or "").strip()
+        if not name:
+            name = f"key {str(key.get('hash') or '?')[:8]}"
+        limit = key.get("limit")
+        if limit is None:
+            usage = cls._as_amount(key.get("usage"))
+            return f"{name} · no key limit · ${usage:.2f} used"
+
+        limit_value = cls._as_amount(limit)
+        reset = key.get("limit_reset")
+        usage_field = {
+            "daily": "usage_daily",
+            "weekly": "usage_weekly",
+            "monthly": "usage_monthly",
+        }.get(reset, "usage")
+        remaining = key.get("limit_remaining")
+        spend = key.get(usage_field)
+        if spend is None:
+            spend = (
+                max(limit_value - cls._as_amount(remaining), 0.0)
+                if remaining is not None
+                else cls._as_amount(key.get("usage"))
+            )
+        spend_value = cls._as_amount(spend)
+        remaining_value = (
+            max(cls._as_amount(remaining), 0.0)
+            if remaining is not None
+            else max(limit_value - spend_value, 0.0)
+        )
+        period = {
+            "daily": "Daily",
+            "weekly": "Weekly",
+            "monthly": "Monthly",
+        }.get(reset, "Total")
+        reset_at = cls._next_reset_at(reset, now)
+        reset_text = (
+            f"resets {cls._format_local_datetime(reset_at)}"
+            if reset_at is not None
+            else "no reset"
+        )
+        return (
+            f"{name} · ${spend_value:.2f} / ${limit_value:.2f} {period}\n"
+            f"    ${remaining_value:.2f} remaining · {reset_text}"
+        )
+
+    def _keys_insert_pos(self) -> int:
+        children = self.menu.get_children()
+        try:
+            return children.index(self.keys_header_item) + 1
+        except ValueError:
+            return len(children)
+
+    def _render_keys(
+        self,
+        keys: list[dict] | None,
+        unavailable_text: str = "Keys: unavailable",
+    ) -> None:
+        for item in self._key_items:
+            self.menu.remove(item)
+        self._key_items = []
+
+        def add_item(label: str) -> None:
+            item = Gtk.MenuItem(label=label)
+            item.set_sensitive(False)
+            self.menu.insert(item, self._keys_insert_pos() + len(self._key_items))
+            item.show()
+            self._key_items.append(item)
+
+        if keys is None:
+            self._keys_placeholder.set_label(unavailable_text)
+            if self._keys_placeholder.get_parent() is None:
+                self.menu.insert(self._keys_placeholder, self._keys_insert_pos())
+                self._keys_placeholder.show()
+            return
+
+        if self._keys_placeholder.get_parent() is not None:
+            self.menu.remove(self._keys_placeholder)
+
+        if not keys:
+            add_item("No API keys found")
+            return
+
+        for key in keys:
+            add_item(self._format_key_entry(key))
 
     _BLOCKS = " ▁▂▃▄▅▆▇█"  # index 0 (zero) -> space, 1..8 -> rising bars
     _MODEL_COL = 22
@@ -343,8 +492,6 @@ class OpenRouterIndicator:
 
         if self._graph_placeholder.get_parent() is not None:
             self.menu.remove(self._graph_placeholder)
-
-        import datetime as _dt
 
         per_model: dict[str, dict[str, float]] = {}
         all_dates: set[str] = set()

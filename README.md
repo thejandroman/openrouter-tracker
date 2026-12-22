@@ -12,6 +12,7 @@ A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.
 
 - **Credit balance in the tray menu**: the top bar shows only the robot icon; click it to see `Balance: $12.34`
 - **Breakdown rows only when relevant**: for a key with a spending limit the menu also shows account balance, API-key remaining, and key usage. For a management/unlimited key those rows are hidden because `Balance` already is the account balance
+- **Keys section**: one entry per API key with its budget information. Keys with a spending limit show spend / limit for the reset window (e.g. `$0.11 / $10.00 Monthly`), remaining amount, and next reset time in local time; keys without a limit show `no key limit · $X used`. Needs a Management key with API-key read access, otherwise marked unavailable
 - **Usage (last 7 days)**: per-model chart listing only models with spend above $0.00, ordered most used to least used (each row's dollar amount covers the same days as its bars; needs a Management key, otherwise marked unavailable)
 - **Manual refresh** from the tray menu when you want an immediate balance update
 - **Auto-refresh** every 5 minutes by default (configurable via env)
@@ -73,11 +74,16 @@ https://openrouter.ai/settings/management-keys — management keys are rejected
 by OpenRouter's completion endpoints.
 
 - **Custom** access level (most restrictive): grant **Billing → Read Only**
-  (allows `GET /api/v1/credits` and `GET /api/v1/key`), plus
-  **Activity → Read Only** if you want the 7-day usage chart. Every other
-  route returns `403`.
+  (allows `GET /api/v1/credits` and `GET /api/v1/key`), **API keys →
+  Read Only** to list each key's name, limit, and usage in the Keys section
+  (`GET /api/v1/keys`), and **Activity → Read Only** if you want the 7-day
+  usage chart. Every other route returns `403`.
 - **Read only** access level: simpler, but can read more account metadata
   (keys, activity, guardrails, etc.) — still no inference and no writes.
+
+Grants are fixed when a management key is created, so if the Keys section
+says it is unavailable, create a new management key with API-key read access
+and delete the old one.
 
 Store the management key in GNOME Keyring / 1Password exactly like any other
 key. Because it has no spending limit of its own, the menu then shows only
