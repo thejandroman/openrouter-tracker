@@ -325,7 +325,10 @@ class OpenRouterIndicator:
         def add_item(label: str) -> None:
             item = Gtk.MenuItem(label=label)
             item.set_sensitive(False)
-            self.menu.insert(item, self._graph_insert_pos())
+            # Append below the rows already added (not at a fixed position),
+            # so the first row added -- the most-used model -- is displayed at
+            # the top, directly under the header.
+            self.menu.insert(item, self._graph_insert_pos() + len(self._graph_items))
             item.show()
             self._graph_items.append(item)
 

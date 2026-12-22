@@ -320,6 +320,12 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[2].endswith("Total: $1.75"))
         self.assertFalse(any("google/gemini" in label for label in labels))
         self.assertFalse(any("zero/model" in label for label in labels))
+        # Displayed menu order (what the user sees under the header) must match
+        # the sorted order: most-used model first, Total line last.
+        children = self.ind.menu.get_children()
+        header_index = children.index(self.ind.graph_header_item)
+        displayed = [child.label for child in children[header_index + 1 : header_index + 4]]
+        self.assertEqual(displayed, labels)
 
     def test_usage_graph_with_only_zero_usage_says_no_usage(self) -> None:
         activity = [
