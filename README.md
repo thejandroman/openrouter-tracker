@@ -1,6 +1,6 @@
 # OpenRouter Top-Bar Tracker
 
-A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.ai) credit balance and displays it in the top bar.
+A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.ai) credit balance and shows it in a tray menu (the top bar shows only the robot icon).
 
 > Local fork of [HendersonViz/openrouter-tracker](https://github.com/HendersonViz/openrouter-tracker)
 > (branch `local-fork`). Changes: the API key is read from a secret store
@@ -10,12 +10,13 @@ A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.
 
 ## Features
 
-- **Live credit balance** in the top panel (`$12.34` style)
-- **Click** the tray icon to see account balance, API-key remaining, key usage, a 7-day per-model usage chart (needs a Management key; otherwise marked unavailable), and your configured model
+- **Credit balance in the tray menu**: the top bar shows only the robot icon; click it to see `Balance: $12.34`
+- **Breakdown rows only when relevant**: for a key with a spending limit the menu also shows account balance, API-key remaining, and key usage. For a management/unlimited key those rows are hidden because `Balance` already is the account balance
+- **Usage (last 7 days)**: per-model chart listing only models with spend above $0.00, ordered most used to least used (each row's dollar amount covers the same days as its bars; needs a Management key, otherwise marked unavailable)
 - **Manual refresh** from the tray menu when you want an immediate balance update
 - **Auto-refresh** every 5 minutes by default (configurable via env)
-- **Combined balance view** showing account credits, API-key remaining, and the lower effective amount in the tray
-- **Honest failure states**: a failed refresh keeps the last known balance with a `*` (e.g. `$12.34*`) and the menu shows when the last refresh succeeded; "No key", "Key error", and "Offline" are distinct
+- **Balance rule**: `Balance` is the lower of account credits and API-key remaining when the key has a limit; otherwise it is the account credit balance
+- **Honest failure states**: a failed refresh keeps `Balance` marked `(stale)` (e.g. `Balance: $12.34 (stale)`) and the menu shows when the last refresh succeeded; `no API key`, `key store unavailable`, and `fetch failed` are distinct
 - **Raw JSON viewer** for quick debugging of the API response (or the last error)
 - Zero Electron / no browser engine — just GTK3 + Python
 
@@ -79,9 +80,9 @@ by OpenRouter's completion endpoints.
   (keys, activity, guardrails, etc.) — still no inference and no writes.
 
 Store the management key in GNOME Keyring / 1Password exactly like any other
-key. Because it has no spending limit of its own, the top bar then shows the
-account balance from `/api/v1/credits` and `API key remaining` is
-`unavailable`. Note that this shows the **account** credit pool, not the
+key. Because it has no spending limit of its own, the menu then shows only
+`Balance` (the account balance from `/api/v1/credits`); the account/key detail
+rows are hidden. Note that this shows the **account** credit pool, not the
 remaining monthly cap of a separate inference key; reading a specific key's
 limit would require the management `GET /api/v1/keys` endpoint, which this
 fork does not call.
@@ -124,9 +125,10 @@ pip install -r requirements.txt
 ### 3. Store your API key
 
 See [Providing the API key](#providing-the-api-key) above. There is no `.env`
-to create for the key. Until a key is stored the top bar shows `No key`; after
-storing it, choose **Refresh now** from the tray menu (or wait for the next
-5-minute poll) — no restart needed.
+to create for the key. Until a key is stored the menu's Balance line reads
+`no API key` (updated line says the same); after storing it, choose **Refresh
+now** from the tray menu (or wait for the next 5-minute poll) — no restart
+needed.
 
 ### 4. Run
 
@@ -134,7 +136,7 @@ storing it, choose **Refresh now** from the tray menu (or wait for the next
 python3 run.py
 ```
 
-You should see a new icon appear in the GNOME top bar. Click it to expand usage details.
+You should see a new robot icon appear in the GNOME top bar (no balance text next to it). Click it to open the menu with the balance and usage details.
 
 ## Configuration (Environment Variables)
 
@@ -145,7 +147,6 @@ Set these in `~/.config/openrouter-tracker/config.env` or the project `.env`
 |----------|---------|-------------|
 | `OPENROUTER_API_KEY` | — | Prefer a secret store; see above. Process environment only for manual runs |
 | `OPENROUTER_OP_REF` | — | 1Password secret reference, e.g. `op://Private/OpenRouter Tracker/credential` |
-| `OPENROUTER_DEFAULT_MODEL` | `openai/gpt-4o` | Label shown in the menu (cosmetic; not read from OpenRouter) |
 | `OPENROUTER_REFRESH_INTERVAL` | `300` | Poll interval in seconds |
 | `OPENROUTER_USAGE_GRAPH_DAYS` | `7` | Days shown in the per-model usage chart |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai` | API base URL |

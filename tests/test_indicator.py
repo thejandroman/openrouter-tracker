@@ -34,10 +34,6 @@ class FakeIndicator:
     def set_label(self, text, title="") -> None:
         self.labels.append((text, title))
 
-    @property
-    def last_label(self) -> str | None:
-        return self.labels[-1][0] if self.labels else None
-
 
 class FakeMenuItem:
     def __init__(self, label="", **_kwargs) -> None:
@@ -45,6 +41,7 @@ class FakeMenuItem:
         self._parent = None
         self._sensitive = True
         self._active = False
+        self._visible = True
         self._handlers: dict[str, object] = {}
 
     def set_label(self, label) -> None:
@@ -55,6 +52,12 @@ class FakeMenuItem:
 
     def set_sensitive(self, sensitive) -> None:
         self._sensitive = sensitive
+
+    def set_visible(self, visible) -> None:
+        self._visible = visible
+
+    def get_visible(self) -> bool:
+        return self._visible
 
     def connect(self, signal, callback) -> None:
         self._handlers[signal] = callback
@@ -179,85 +182,119 @@ class IndicatorStateTests(unittest.TestCase):
     def _last_graph_labels(self) -> list[str]:
         return [item.label for item in self.ind._graph_items]
 
-    def test_shows_lower_of_account_balance_and_key_remaining(self) -> None:
-        # Account balance = 20 - 5 = 15; key remaining = 10 - 2 = 8 -> effective 8.
+    def _detail_rows_visible(self) -> list[bool]:
+        return [
+            self.ind.account_balance_item.get_visible(),
+            self.ind.key_balance_item.get_visible(),
+            self.ind.spent_item.get_visible(),
+        ]
+
+    # --- top bar label -----------------------------------------------------
+
+    def test_no_balance_label_is_set_in_the_top_bar(self) -> None:
         self.ind._update_ui(usage_data(), [])
-        self.assertEqual(self.ind.indicator.last_label, "$8.00")
+        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(usage_data(), [])
+        self.assertEqual(self.ind.indicator.labels, [])
+
+    # --- balance rows ------------------------------------------------------
+
+    def test_limited_key_shows_effective_balance_plus_breakdown(self) -> None:
+        # Account balance = 20 - 5 = 15; key remaining = 10 - 2 = 8 -> Balance 8.
+        self.ind._update_ui(usage_data(), [])
         self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
         self.assertEqual(self.ind.account_balance_item.label, "Account balance: $15.00")
         self.assertEqual(self.ind.key_balance_item.label, "API key remaining: $8.00")
         self.assertEqual(self.ind.spent_item.label, "API key usage: $2.00")
+        self.assertEqual(self._detail_rows_visible(), [True, True, True])
         self.assertIsNone(self.ind._status_error)
         self.assertEqual(self.ind.updated_item.label, "Updated: 0s ago")
 
-    def test_unlimited_key_shows_account_balance(self) -> None:
+    def test_unlimited_or_management_key_shows_only_balance_row(self) -> None:
+        # Key has no limit (e.g. a read-only management key): Balance is the
+        # account balance and the key-specific rows are hidden.
         self.ind._update_ui(usage_data(key_limit=None, total_credits=12.5, total_usage=2.5), [])
-        self.assertEqual(self.ind.indicator.last_label, "$10.00")
-        self.assertEqual(self.ind.key_balance_item.label, "API key remaining: unavailable")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $10.00")
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
+
+    def test_limited_key_after_unlimited_key_restores_breakdown_rows(self) -> None:
+        self.ind._update_ui(usage_data(key_limit=None), [])
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
+        self.ind._update_ui(usage_data(), [])
+        self.assertEqual(self._detail_rows_visible(), [True, True, True])
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
 
     def test_credits_403_falls_back_to_key_remaining(self) -> None:
         self.ind._update_ui(usage_data(credits_403=True), [])
-        self.assertEqual(self.ind.indicator.last_label, "$8.00")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
         self.assertEqual(self.ind.account_balance_item.label, "Account balance: unavailable")
+        self.assertEqual(self._detail_rows_visible(), [True, True, True])
 
-    def test_fetch_failure_after_success_keeps_last_balance_marked_stale(self) -> None:
+    # --- failure states ----------------------------------------------------
+
+    def test_fetch_failure_after_success_marks_balance_stale(self) -> None:
         self.ind._update_ui(usage_data(), [])
         self.ind._update_ui(None, None, None, "HTTP 503: Service Unavailable")
-        self.assertEqual(self.ind.indicator.last_label, "$8.00*")
-        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
+        self.assertEqual(self.ind.account_balance_item.label, "Account balance: $15.00")
         self.assertEqual(self.ind._status_error, "fetch failed")
         self.assertIn("fetch failed", self.ind.updated_item.label)
         self.assertEqual(self.ind._last_error_detail, "HTTP 503: Service Unavailable")
 
-    def test_credential_failure_after_success_keeps_last_balance_marked_stale(self) -> None:
+    def test_credential_failure_after_success_marks_balance_stale(self) -> None:
         self.ind._update_ui(usage_data(), [])
         self.ind._update_ui(
             None, None, CredentialError("keyring locked", kind="unavailable"), None
         )
-        self.assertEqual(self.ind.indicator.last_label, "$8.00*")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
         self.assertEqual(self.ind._status_error, "key store unavailable")
         self.assertIn("key store unavailable", self.ind.updated_item.label)
 
-    def test_not_configured_first_run_says_no_key(self) -> None:
+    def test_repeated_failures_do_not_stack_stale_suffix(self) -> None:
+        self.ind._update_ui(usage_data(), [])
+        self.ind._update_ui(None, None, None, "timed out")
+        self.ind._update_ui(None, None, None, "timed out")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
+
+    def test_not_configured_first_run(self) -> None:
         self.ind._latest_updated_at = None
         self.ind._update_ui(
             None, None, CredentialError("No OpenRouter API key found.", kind="not_configured"), None
         )
-        self.assertEqual(self.ind.indicator.last_label, "No key")
         self.assertEqual(self.ind.balance_item.label, "Balance: no API key")
-        self.assertEqual(self.ind.account_balance_item.label, "Account balance: no API key")
-        self.assertEqual(self.ind.key_balance_item.label, "API key remaining: no API key")
-        self.assertEqual(self.ind.spent_item.label, "API key usage: no API key")
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
         self.assertEqual(self.ind.updated_item.label, "Updated: no API key")
         self.assertIn("no data yet", self.ind._graph_placeholder.label)
 
-    def test_key_store_unavailable_first_run_says_key_error(self) -> None:
+    def test_key_store_unavailable_first_run(self) -> None:
         self.ind._latest_updated_at = None
         self.ind._update_ui(
             None, None, CredentialError("1Password is locked", kind="unavailable"), None
         )
-        self.assertEqual(self.ind.indicator.last_label, "Key error")
         self.assertEqual(self.ind.balance_item.label, "Balance: key store unavailable")
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
         self.assertEqual(self.ind.updated_item.label, "Updated: key store unavailable")
         self.assertIn("1Password is locked", self.ind._last_error_detail)
 
-    def test_offline_first_run_says_offline(self) -> None:
+    def test_offline_first_run(self) -> None:
         self.ind._latest_updated_at = None
         self.ind._update_ui(None, None, None, "timed out")
-        self.assertEqual(self.ind.indicator.last_label, "Offline")
         self.assertEqual(self.ind.balance_item.label, "Balance: fetch failed")
+        self.assertEqual(self._detail_rows_visible(), [False, False, False])
         self.assertEqual(self.ind.updated_item.label, "Updated: fetch failed")
         self.assertEqual(self.ind._last_error_detail, "timed out")
 
     def test_recovery_clears_stale_marker_and_error(self) -> None:
         self.ind._update_ui(usage_data(), [])
         self.ind._update_ui(None, None, None, "timed out")
-        self.assertEqual(self.ind.indicator.last_label, "$8.00*")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $8.00 (stale)")
         self.ind._update_ui(usage_data(key_limit=3.0, key_usage=1.0), [])
-        self.assertEqual(self.ind.indicator.last_label, "$2.00")
+        self.assertEqual(self.ind.balance_item.label, "Balance: $2.00")
         self.assertIsNone(self.ind._status_error)
         self.assertIsNone(self.ind._last_error_detail)
         self.assertEqual(self.ind.updated_item.label, "Updated: 0s ago")
+
+    # --- usage chart -------------------------------------------------------
 
     def test_usage_graph_placeholder_distinguishes_fetch_failure(self) -> None:
         self.ind._update_ui(usage_data(), None)
@@ -265,17 +302,47 @@ class IndicatorStateTests(unittest.TestCase):
         self.ind._update_ui(usage_data(), [])
         self.assertIn("needs management key", self.ind._graph_placeholder.label)
 
-    def test_usage_graph_renders_per_model_totals(self) -> None:
+    def test_usage_graph_lists_only_nonzero_models_most_used_first(self) -> None:
         activity = [
             {"date": "2026-12-20", "model": "openai/gpt-4o", "usage": 0.5},
             {"date": "2026-12-21", "model": "openai/gpt-4o", "usage": 0.25},
             {"date": "2026-12-21", "model": "anthropic/haiku", "usage": 1.0},
+            {"date": "2026-12-21", "model": "google/gemini", "usage": 0.004},
+            {"date": "2026-12-21", "model": "zero/model", "usage": 0.0},
         ]
         self.ind._update_ui(usage_data(), activity)
         labels = self._last_graph_labels()
-        self.assertTrue(any("openai/gpt-4o" in label and "$0.75" in label for label in labels))
-        self.assertTrue(any("anthropic/haiku" in label and "$1.00" in label for label in labels))
-        self.assertTrue(labels[-1].endswith("Total: $1.75"))
+        self.assertEqual(len(labels), 3)
+        self.assertTrue(labels[0].startswith("anthropic/haiku"))
+        self.assertTrue(labels[0].endswith("$1.00"))
+        self.assertTrue(labels[1].startswith("openai/gpt-4o"))
+        self.assertTrue(labels[1].endswith("$0.75"))
+        self.assertTrue(labels[2].endswith("Total: $1.75"))
+        self.assertFalse(any("google/gemini" in label for label in labels))
+        self.assertFalse(any("zero/model" in label for label in labels))
+
+    def test_usage_graph_with_only_zero_usage_says_no_usage(self) -> None:
+        activity = [
+            {"date": "2026-12-20", "model": "zero/one", "usage": 0.0},
+            {"date": "2026-12-21", "model": "zero/two", "usage": 0.003},
+        ]
+        self.ind._update_ui(usage_data(), activity)
+        self.assertEqual(self._last_graph_labels(), ["No usage in this period"])
+
+    def test_usage_graph_ignores_models_outside_the_displayed_dates(self) -> None:
+        activity = [{"date": "2026-12-01", "model": "old/model", "usage": 2.0}]
+        for day in range(2, 9):
+            activity.append(
+                {"date": f"2026-12-{day:02d}", "model": "other/zero", "usage": 0.0}
+            )
+        activity.append({"date": "2026-12-08", "model": "active/model", "usage": 0.10})
+        self.ind._update_ui(usage_data(), activity)
+        labels = self._last_graph_labels()
+        self.assertEqual(len(labels), 2)
+        self.assertTrue(labels[0].startswith("active/model"))
+        self.assertTrue(labels[0].endswith("$0.10"))
+        self.assertTrue(labels[1].endswith("Total: $0.10"))
+        self.assertFalse(any("old/model" in label for label in labels))
 
 
 if __name__ == "__main__":

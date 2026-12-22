@@ -21,7 +21,6 @@ from gi.repository import Gtk, GLib  # type: ignore[attr-defined]
 from openrouter_tracker.api import FetchError, fetch_activity, fetch_usage
 from openrouter_tracker.credentials import CredentialError
 from openrouter_tracker.config import (
-    DEFAULT_MODEL,
     OPENROUTER_BASE_URL,
     PROJECT_ROOT,
     REFRESH_INTERVAL,
@@ -81,10 +80,6 @@ class OpenRouterIndicator:
         self._graph_placeholder.set_sensitive(False)
         self.menu.append(self._graph_placeholder)
 
-        self.model_item = Gtk.MenuItem(label=f"Model: {DEFAULT_MODEL}")
-        self.model_item.set_sensitive(False)
-        self.menu.append(self.model_item)
-
         self.updated_item = Gtk.MenuItem(label="Updated: --")
         self.updated_item.set_sensitive(False)
         self.menu.append(self.updated_item)
@@ -117,7 +112,7 @@ class OpenRouterIndicator:
 
         self._latest_raw: dict | None = None
         self._latest_updated_at: float | None = None
-        self._last_label: str | None = None
+        self._last_balance_text: str | None = None
         self._status_error: str | None = None
         self._last_error_detail: str | None = None
         self._stop = threading.Event()
@@ -216,6 +211,10 @@ class OpenRouterIndicator:
             self.updated_item.set_label(f"Updated: {age_seconds}s ago")
         return True
 
+    def _set_key_detail_rows_visible(self, visible: bool) -> None:
+        for item in (self.account_balance_item, self.key_balance_item, self.spent_item):
+            item.set_visible(visible)
+
     def _render_failure(
         self,
         credential_error: CredentialError | None,
@@ -223,34 +222,25 @@ class OpenRouterIndicator:
     ) -> None:
         if credential_error is not None:
             if credential_error.kind == "unavailable":
-                label, short, detail = (
-                    "Key error",
-                    "key store unavailable",
-                    str(credential_error),
-                )
+                short, detail = "key store unavailable", str(credential_error)
             else:
-                label, short, detail = "No key", "no API key", str(credential_error)
+                short, detail = "no API key", str(credential_error)
         else:
-            label, short = "Offline", "fetch failed"
+            short = "fetch failed"
             detail = fetch_error or "fetch failed"
         self._status_error = short
         self._last_error_detail = detail
 
-        if self._last_label is not None:
-            # Keep the last known balance visible, marked with a trailing "*"
-            # so a stale number is never mistaken for a fresh one.
-            self._force_label(f"{self._last_label}*")
+        if self._last_balance_text is not None:
+            # Keep the last known balance visible in the menu, marked stale so
+            # it is never mistaken for a fresh number.
+            self.balance_item.set_label(f"{self._last_balance_text} (stale)")
             self._tick_updated_age()
             return
 
-        self._force_label(label)
         self.balance_item.set_label(f"Balance: {short}")
-        self.account_balance_item.set_label(f"Account balance: {short}")
-        self.key_balance_item.set_label(f"API key remaining: {short}")
-        self.spent_item.set_label(f"API key usage: {short}")
-        self._render_usage_graph(
-            None, "Usage graph: unavailable (no data yet)"
-        )
+        self._set_key_detail_rows_visible(False)
+        self._render_usage_graph(None, "Usage graph: unavailable (no data yet)")
         self._tick_updated_age()
 
     def _update_ui(
@@ -281,22 +271,26 @@ class OpenRouterIndicator:
             account_balance = max(total_credits - total_usage, 0.0)
 
         effective_balance = self._resolve_effective_balance(account_balance, key_balance)
-        indicator_label = (
-            self._format_currency(effective_balance) if effective_balance is not None else "--"
-        )
+        balance_text = f"Balance: {self._format_optional_currency(effective_balance)}"
+        self._last_balance_text = balance_text
+        self.balance_item.set_label(balance_text)
 
-        self._force_label(indicator_label)
-        self._last_label = indicator_label
-        self.balance_item.set_label(
-            f"Balance: {self._format_optional_currency(effective_balance)}"
-        )
-        self.account_balance_item.set_label(
-            f"Account balance: {self._format_optional_currency(account_balance)}"
-        )
-        self.key_balance_item.set_label(
-            f"API key remaining: {self._format_optional_currency(key_balance)}"
-        )
-        self.spent_item.set_label(f"API key usage: {self._format_currency(key_usage)}")
+        # Account/key breakdown only matters when the key itself has a
+        # spending limit. For a management or unlimited key (key_balance is
+        # None) "Balance" already is the account balance, so hide the extras.
+        has_key_limit = key_balance is not None
+        self._set_key_detail_rows_visible(has_key_limit)
+        if has_key_limit:
+            self.account_balance_item.set_label(
+                f"Account balance: {self._format_optional_currency(account_balance)}"
+            )
+            self.key_balance_item.set_label(
+                f"API key remaining: {self._format_optional_currency(key_balance)}"
+            )
+            self.spent_item.set_label(
+                f"API key usage: {self._format_currency(key_usage)}"
+            )
+
         self._render_usage_graph(
             activity,
             "Usage graph: unavailable (fetch failed)"
@@ -305,14 +299,6 @@ class OpenRouterIndicator:
         )
         self._tick_updated_age()
         return False
-
-    def _force_label(self, label: str) -> None:
-        """Re-apply the indicator label/status, defeating the panel's
-        'label unchanged -> skip' cache that lets the top-bar dollar label
-        disappear and never come back."""
-        self.indicator.set_status(AppIndicator3.IndicatorStatus.ACTIVE)
-        self.indicator.set_label("", "")
-        GLib.idle_add(lambda: (self.indicator.set_label(label, "OpenRouter Balance"), False)[1])
 
     _BLOCKS = " ▁▂▃▄▅▆▇█"  # index 0 (zero) -> space, 1..8 -> rising bars
     _MODEL_COL = 22
@@ -391,11 +377,22 @@ class OpenRouterIndicator:
                 chars.append(self._BLOCKS[level])
             return "".join(chars)
 
+        # Totals cover the same displayed dates as the bars, ordered most-used
+        # first, and only models with a nonzero spend are listed.
         model_totals = sorted(
-            ((m, sum(dv.values())) for m, dv in per_model.items()),
+            (
+                (m, sum(dv.get(d, 0.0) for d in dates))
+                for m, dv in per_model.items()
+            ),
             key=lambda kv: kv[1],
             reverse=True,
         )
+        model_totals = [
+            (m, t) for m, t in model_totals if t > 0 and f"{t:.2f}" != "0.00"
+        ]
+        if not model_totals:
+            add_item("No usage in this period")
+            return
 
         for model, total in model_totals:
             name = (

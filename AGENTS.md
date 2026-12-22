@@ -10,7 +10,7 @@
 | Indicator UI | `openrouter_tracker/indicator.py` | AppIndicator3 tray icon, menu, usage chart, stale/failure display, raw-data window |
 | API Client | `openrouter_tracker/api.py` | `GET /api/v1/key` key/credit fetch, `GET /api/v1/credits` account credits, `GET /api/v1/activity` per-model daily usage; raises `FetchError` / `CredentialError` |
 | Credentials | `openrouter_tracker/credentials.py` | Resolves the API key from systemd credential → env → GNOME Keyring (`secret-tool`) → 1Password (`op read`) → legacy `.env` fallback; caches the key in memory |
-| Config | `openrouter_tracker/config.py` | Env-driven defaults (`DEFAULT_MODEL`, `REFRESH_INTERVAL`, `USAGE_GRAPH_DAYS`, `OPENROUTER_OP_REF`); records legacy plaintext key lines in `LEGACY_KEY_FILES` instead of exporting them |
+| Config | `openrouter_tracker/config.py` | Env-driven defaults (`REFRESH_INTERVAL`, `USAGE_GRAPH_DAYS`, `OPENROUTER_OP_REF`); records legacy plaintext key lines in `LEGACY_KEY_FILES` instead of exporting them |
 | Autostart | `install_autostart.py` | Writes only `~/.config/autostart/openrouter-tracker.desktop`; never copies keys |
 
 ### Data Flow
@@ -21,10 +21,16 @@ run.py
       │    ├── credentials.get_api_key() → secret store
       │    ├── GET https://openrouter.ai/api/v1/key (+ /api/v1/credits, /api/v1/activity)
       │    └── on 401: cached key is cleared so the next poll re-resolves it
-      └── GLib.idle_add → update label & menu items
-           ├── success → balance label + menu values
-           └── failure → keep last label with trailing "*" (stale) or show
-                         "No key" / "Key error" / "Offline" if never loaded
+      └── GLib.idle_add → update menu items (top bar shows only the robot icon;
+                         set_label is never called)
+           ├── success → Balance line = min(account balance, key remaining);
+           │             account/key breakdown rows visible only when the key
+           │             has a limit (hidden for management/unlimited keys)
+           ├── usage chart → last N dates, models with spend > $0.00 only,
+           │                 sorted most used first; row totals use same dates
+           │                 as the bars
+           └── failure → keep last balance marked "(stale)" or show
+                         "Balance: <reason>" if never loaded
 ```
 
 ## Tech Decisions
@@ -33,7 +39,8 @@ run.py
 - **Background threading** so the UI stays responsive on slow network; `GLib.idle_add` marshals results to the GTK thread.
 - **urllib** instead of `requests` to minimize external dependencies (only need `PyGObject` plus system GTK3/AppIndicator/Gtk-3.0 typelibs).
 - **No plaintext key by default** — key comes from GNOME Keyring, 1Password CLI, a systemd credential, or the process environment. Plaintext `.env` keys still work as a deprecated fallback with a warning.
-- **Failures never fake a number or erase a good one** — stale balances are marked `*`; menu shows last refresh age and error reason.
+- **Failures never fake a number or erase a good one** — stale balances are marked `(stale)`; menu shows last refresh age and error reason.
+- **Top bar is icon-only** — balance and details live in the menu; do not reintroduce a panel label.
 
 ## Setup (Arch + GNOME, this workstation)
 
