@@ -151,6 +151,22 @@ class OpenRouterIndicator:
         return f"${value:.2f}"
 
     @staticmethod
+    def _format_date_range(dates: list[str]) -> str:
+        """Human-readable label for the dates the usage bars cover."""
+        start = _dt.date.fromisoformat(dates[0])
+        end = _dt.date.fromisoformat(dates[-1])
+        if start == end:
+            return f"{start:%b} {start.day}"
+        if start.year == end.year and start.month == end.month:
+            return f"{start:%b} {start.day}–{end.day}"
+        if start.year == end.year:
+            return f"{start:%b} {start.day} – {end:%b} {end.day}"
+        return (
+            f"{start:%b} {start.day}, {start.year} – "
+            f"{end:%b} {end.day}, {end.year}"
+        )
+
+    @staticmethod
     def _normalize_activity_date(value) -> str | None:
         """Normalize an activity row's ``date`` to ``YYYY-MM-DD``.
 
@@ -573,10 +589,10 @@ class OpenRouterIndicator:
             )
             add_item(f"{name:<{self._MODEL_COL}} {bar_for(per_model[model])} ${total:.2f}")
 
-        weekday_initials = "".join(
-            _dt.date.fromisoformat(d).strftime("%a")[0] for d in dates
+        date_range = self._format_date_range(dates)
+        add_item(
+            f"{'':<{self._MODEL_COL}} Total ({date_range}): ${grand_total:.2f}"
         )
-        add_item(f"{'':<{self._MODEL_COL}} {weekday_initials} Total: ${grand_total:.2f}")
 
     def _request_refresh(self, _item=None) -> None:
         if self._stop.is_set():

@@ -366,7 +366,7 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[0].endswith("$1.00"))
         self.assertTrue(labels[1].startswith("openai/gpt-4o"))
         self.assertTrue(labels[1].endswith("$0.75"))
-        self.assertTrue(labels[2].endswith("Total: $1.75"))
+        self.assertTrue(labels[2].endswith("Total (Dec 20–21): $1.75"))
         self.assertFalse(any("google/gemini" in label for label in labels))
         self.assertFalse(any("zero/model" in label for label in labels))
         # Displayed menu order (what the user sees under the header) must match
@@ -395,7 +395,7 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(len(labels), 6)
         for label, i in zip(labels[:5], [7, 6, 5, 4, 3]):
             self.assertTrue(label.startswith(f"m{i}/model"), label)
-        self.assertTrue(labels[-1].endswith("Total: $2.80"))
+        self.assertTrue(labels[-1].endswith("Total (Dec 21): $2.80"))
         self.assertFalse(any("m1/model" in label or "m2/model" in label for label in labels))
 
     def test_usage_graph_ignores_models_outside_the_displayed_dates(self) -> None:
@@ -410,7 +410,7 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(len(labels), 2)
         self.assertTrue(labels[0].startswith("active/model"))
         self.assertTrue(labels[0].endswith("$0.10"))
-        self.assertTrue(labels[1].endswith("Total: $0.10"))
+        self.assertTrue(labels[1].endswith("Total (Dec 2–8): $0.10"))
         self.assertFalse(any("old/model" in label for label in labels))
 
     def test_usage_graph_accepts_datetime_date_strings(self) -> None:
@@ -428,8 +428,7 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[0].endswith("$1.00"))
         self.assertTrue(labels[1].startswith("openai/gpt-4o"))
         self.assertTrue(labels[1].endswith("$0.75"))
-        # Sun 2026-12-20, Mon 2026-12-21 -> "SM"
-        self.assertTrue(labels[2].endswith("SM Total: $1.75"))
+        self.assertTrue(labels[2].endswith("Total (Dec 20–21): $1.75"))
 
     def test_usage_graph_skips_unparseable_dates(self) -> None:
         activity = [
@@ -442,6 +441,24 @@ class IndicatorStateTests(unittest.TestCase):
 
 class KeyBudgetFormattingTests(unittest.TestCase):
     IND = indicator.OpenRouterIndicator
+
+    def test_format_date_range(self) -> None:
+        IND = self.IND
+        self.assertEqual(IND._format_date_range(["2026-12-21"]), "Dec 21")
+        self.assertEqual(IND._format_date_range(["2026-12-20", "2026-12-21"]), "Dec 20–21")
+        self.assertEqual(IND._format_date_range(["2026-11-28", "2026-12-02"]), "Nov 28 – Dec 2")
+        self.assertEqual(
+            IND._format_date_range(["2026-12-28", "2027-01-02"]),
+            "Dec 28, 2026 – Jan 2, 2027",
+        )
+        self.assertEqual(
+            IND._format_date_range(["2026-12-28", "2027-01-02", "2027-01-03"]),
+            "Dec 28, 2026 – Jan 3, 2027",
+        )
+        self.assertEqual(
+            IND._format_date_range(["2026-12-28", "2028-01-02"]),
+            "Dec 28, 2026 – Jan 2, 2028",
+        )
 
     def test_normalize_activity_date_variants(self) -> None:
         self.assertEqual(self.IND._normalize_activity_date("2026-12-21"), "2026-12-21")
