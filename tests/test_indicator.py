@@ -395,8 +395,21 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual(len(labels), 6)
         for label, i in zip(labels[:5], [7, 6, 5, 4, 3]):
             self.assertTrue(label.startswith(f"m{i}/model"), label)
-        self.assertTrue(labels[-1].endswith("Total (Dec 21): $2.80"))
+        self.assertEqual(
+            self.ind.graph_header_item.label,
+            "Usage — top 5 of 7 models (last 7 days)",
+        )
+        self.assertTrue(labels[-1].endswith("All 7 models · Total (Dec 21): $2.80"))
         self.assertFalse(any("m1/model" in label or "m2/model" in label for label in labels))
+
+    def test_usage_graph_header_is_plain_when_all_models_fit(self) -> None:
+        activity = [
+            {"date": "2026-12-21", "model": "openai/gpt-4o", "usage": 0.5},
+            {"date": "2026-12-21", "model": "anthropic/haiku", "usage": 0.25},
+        ]
+        self.ind._update_ui(usage_data(), activity)
+        self.assertEqual(self.ind.graph_header_item.label, "Usage (last 7 days)")
+        self.assertTrue(self._last_graph_labels()[-1].endswith("Total (Dec 21): $0.75"))
 
     def test_usage_graph_ignores_models_outside_the_displayed_dates(self) -> None:
         activity = [{"date": "2026-12-01", "model": "old/model", "usage": 2.0}]

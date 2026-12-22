@@ -581,6 +581,12 @@ class OpenRouterIndicator:
             return
 
         grand_total = sum(t for _, t in model_totals)
+        truncated = len(model_totals) > self._MAX_USAGE_MODELS
+        if truncated:
+            self.graph_header_item.set_label(
+                f"Usage — top {self._MAX_USAGE_MODELS} of {len(model_totals)} models "
+                f"(last {USAGE_GRAPH_DAYS} days)"
+            )
         for model, total in model_totals[: self._MAX_USAGE_MODELS]:
             name = (
                 model
@@ -590,9 +596,12 @@ class OpenRouterIndicator:
             add_item(f"{name:<{self._MODEL_COL}} {bar_for(per_model[model])} ${total:.2f}")
 
         date_range = self._format_date_range(dates)
-        add_item(
-            f"{'':<{self._MODEL_COL}} Total ({date_range}): ${grand_total:.2f}"
+        total_text = (
+            f"All {len(model_totals)} models · Total ({date_range}): ${grand_total:.2f}"
+            if truncated
+            else f"Total ({date_range}): ${grand_total:.2f}"
         )
+        add_item(f"{'':<{self._MODEL_COL}} {total_text}")
 
     def _request_refresh(self, _item=None) -> None:
         if self._stop.is_set():
