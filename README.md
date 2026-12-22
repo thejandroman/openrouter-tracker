@@ -205,7 +205,9 @@ It does **not** copy `.env` or any key. If an older version left a plaintext
 key in `~/.config/openrouter-tracker/config.env`, the installer restricts that
 file to `0600`; move the key to GNOME Keyring and remove the line when you can.
 
-You can also manage startup from the tray menu with the `Launch at login` switch. Its checked state reflects whether the autostart launcher is enabled. The launcher stores this checkout's absolute path, so rerun `python3 install_autostart.py` if you move or rename the folder.
+You can also manage startup from the tray menu with the `Launch at login` switch. Its checked state reflects whether the autostart launcher is enabled. If a project `.venv` exists, the launcher runs `.venv/bin/python3`; otherwise it uses the Python that ran the installer. The launcher stores this checkout's absolute path, so rerun `python3 install_autostart.py` if you move or rename the folder.
+
+At login the tracker starts inside the GNOME session, where the session bus and the unlocked login keyring are normally already available. If the first poll runs before the keyring is unlocked, the menu shows `key store unavailable` and the tracker retries on the next refresh (or **Refresh now**). If the robot icon does not appear right after login, verify the AppIndicator shell extension is enabled, or add `X-GNOME-Autostart-Delay=5` to the `.desktop` file so the tracker starts after GNOME Shell finishes loading.
 
 ## Project Layout
 

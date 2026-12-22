@@ -46,6 +46,7 @@ class AutostartInstallerTests(unittest.TestCase):
             self.assertFalse(
                 (home / ".config" / "openrouter-tracker" / "config.env").exists()
             )
+            self.assertFalse((home / ".config" / "openrouter-tracker").exists())
             files = sorted(p for p in (home / ".config").rglob("*") if p.is_file())
             self.assertEqual(files, [desktop])
             self.assertNotIn("should-not-be-copied", desktop.read_text(encoding="utf-8"))

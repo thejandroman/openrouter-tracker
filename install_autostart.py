@@ -43,10 +43,10 @@ Categories=Utility;
 
 def main() -> int:
     AUTOSTART_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    # Do not copy .env here. If an older install left a plaintext key behind,
-    # at least make the file private to the user.
+    # Do not copy .env here or create a config dir. If an older install left a
+    # plaintext key behind (in ~/.config/openrouter-tracker/config.env), at
+    # least make that file private to the user.
     if LEGACY_ENV_FILE.exists():
         try:
             os.chmod(LEGACY_ENV_FILE, 0o600)
