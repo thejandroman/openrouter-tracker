@@ -13,6 +13,12 @@ ENV_FILES = (
     PROJECT_ROOT / ".env",
 )
 
+# Plaintext OPENROUTER_API_KEY values found in ENV_FILES, as (path, value).
+# These are intentionally NOT exported into os.environ: credentials.py treats
+# them as a deprecated last-resort fallback and can tell the user where the
+# key is coming from. Non-secret settings are still loaded into the env.
+LEGACY_KEY_FILES: list[tuple[Path, str]] = []
+
 
 def _strip_quotes(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
@@ -36,8 +42,13 @@ def _load_env_file(path: Path) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = _strip_quotes(value.strip())
-        if key:
-            os.environ.setdefault(key, value)
+        if not key:
+            continue
+        if key == "OPENROUTER_API_KEY":
+            if value:
+                LEGACY_KEY_FILES.append((path, value))
+            continue
+        os.environ.setdefault(key, value)
 
 
 for env_file in ENV_FILES:

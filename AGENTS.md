@@ -1,62 +1,68 @@
 # AGENTS.md — OpenRouter Top-Bar Tracker
 
-> Lightweight Ubuntu/GNOME panel indicator for real-time OpenRouter credit & model-usage tracking.
+> Lightweight GNOME panel indicator for real-time OpenRouter credit & model-usage tracking. Local fork (branch `local-fork`) of HendersonViz/openrouter-tracker.
 
 ## Architecture
 
 | Layer | File(s) | Responsibility |
 |-------|---------|----------------|
 | Entry point | `run.py` | Instantiates indicator, installs Ctrl-C handler, starts GTK main loop |
-| Indicator UI | `openrouter_tracker/indicator.py` | AppIndicator3 tray icon, menu, hover/fetch display, raw-data window |
-| API Client | `openrouter_tracker/api.py` | `GET /api/v1/key` key/credit fetch, `GET /api/v1/credits` account credits, `GET /api/v1/activity` per-model daily usage, env-based key management |
-| Config | `openrouter_tracker/config.py` | Env-driven defaults (`OPENROUTER_API_KEY`, `DEFAULT_MODEL`, `REFRESH_INTERVAL`, `USAGE_GRAPH_DAYS`) |
+| Indicator UI | `openrouter_tracker/indicator.py` | AppIndicator3 tray icon, menu, usage chart, stale/failure display, raw-data window |
+| API Client | `openrouter_tracker/api.py` | `GET /api/v1/key` key/credit fetch, `GET /api/v1/credits` account credits, `GET /api/v1/activity` per-model daily usage; raises `FetchError` / `CredentialError` |
+| Credentials | `openrouter_tracker/credentials.py` | Resolves the API key from systemd credential → env → GNOME Keyring (`secret-tool`) → 1Password (`op read`) → legacy `.env` fallback; caches the key in memory |
+| Config | `openrouter_tracker/config.py` | Env-driven defaults (`DEFAULT_MODEL`, `REFRESH_INTERVAL`, `USAGE_GRAPH_DAYS`, `OPENROUTER_OP_REF`); records legacy plaintext key lines in `LEGACY_KEY_FILES` instead of exporting them |
+| Autostart | `install_autostart.py` | Writes only `~/.config/autostart/openrouter-tracker.desktop`; never copies keys |
 
 ### Data Flow
 ```
 run.py
  └── OpenRouterIndicator (GTK/AppIndicator3)
       ├── Background thread (urllib)
-      │    └── GET https://openrouter.ai/api/v1/auth/key
+      │    ├── credentials.get_api_key() → secret store
+      │    ├── GET https://openrouter.ai/api/v1/key (+ /api/v1/credits, /api/v1/activity)
+      │    └── on 401: cached key is cleared so the next poll re-resolves it
       └── GLib.idle_add → update label & menu items
+           ├── success → balance label + menu values
+           └── failure → keep last label with trailing "*" (stale) or show
+                         "No key" / "Key error" / "Offline" if never loaded
 ```
 
 ## Tech Decisions
 
-- **Python + GTK3 + AppIndicator3** because it integrates natively with Ubuntu/GNOME top bar; avoids Electron bloat.
+- **Python + GTK3 + AppIndicator3** because it integrates natively with GNOME's top bar; avoids Electron bloat.
 - **Background threading** so the UI stays responsive on slow network; `GLib.idle_add` marshals results to the GTK thread.
-- **urllib** instead of `requests` to minimize external dependencies (only need `PyGObject` plus system `libgtk-3-dev`).
-- **Env-based config** so nothing sensitive is hard-coded; `.env.example` shows the contract.
+- **urllib** instead of `requests` to minimize external dependencies (only need `PyGObject` plus system GTK3/AppIndicator/Gtk-3.0 typelibs).
+- **No plaintext key by default** — key comes from GNOME Keyring, 1Password CLI, a systemd credential, or the process environment. Plaintext `.env` keys still work as a deprecated fallback with a warning.
+- **Failures never fake a number or erase a good one** — stale balances are marked `*`; menu shows last refresh age and error reason.
 
-## Setup
+## Setup (Arch + GNOME, this workstation)
 
-1. Install GTK3/gi headers (Ubuntu):
-   ```bash
-   sudo apt install libgtk-3-dev libgirepository1.0-dev libcairo2-dev gir1.2-appindicator3-0.1
-   ```
-2. Install Python dependencies:
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-3. Export your API key (or copy `.env.example` to `.env` and source it).
-4. Start the tracker:
-   ```bash
-   python3 run.py
-   ```
+Dependencies are already present: `gnome-shell-extension-appindicator` (enabled), `libappindicator`, `python-gobject` 3.58, `gtk3`, `libsecret`. No venv needed; run with system `python3 run.py`. Store the key in GNOME Keyring:
+
+```bash
+secret-tool store --label="OpenRouter tracker key" service openrouter-tracker username api-key
+```
+
+Ubuntu setup (upstream): `sudo apt install gcc pkg-config python3-dev libgtk-3-dev libgirepository-2.0-dev libcairo2-dev gir1.2-ayatanaappindicator3-0.1`, then `pip install -r requirements.txt`.
+
+Tests: `python3 -m unittest discover -s tests -v` (stubs `gi`; no display required).
 
 ## Roadmap
 
 - [x] Model-specific usage query — inline 7-day per-model barchart in the dropdown (via `/api/v1/activity`; requires a Management key)
+- [x] Auto-start `.desktop` entry for GNOME startup (and tray toggle)
+- [x] Secret-store key resolution (GNOME Keyring / 1Password / systemd credential)
+- [x] Stale-balance and distinct failure states
 - [ ] Config file (`~/.config/openrouter-tracker/config.json`) so model/interval can be set via UI menu
 - [ ] Click-to-copy current credit balance to clipboard
-- [ ] Auto-start `.desktop` entry for GNOME startup
 - [ ] Optional GTK4 + libayatana-appindicator3 port for newer distros
 
 ## API Reference
 
-- **OpenRouter Key Auth endpoint**: `GET https://openrouter.ai/api/v1/auth/key`
-  - Returns: `{ data: { total_credits, total_usage, limit, ... } }`
+- **OpenRouter Key endpoint**: `GET https://openrouter.ai/api/v1/key`
+  - Returns: `{ data: { limit, limit_remaining, usage, ... } }`
+- **OpenRouter Credits endpoint**: `GET https://openrouter.ai/api/v1/credits`
+  - Returns: `{ data: { total_credits, total_usage } }` (account-level)
 - **OpenRouter Activity endpoint**: `GET https://openrouter.ai/api/v1/activity`
   - Returns: `{ data: [ { date, model, usage, requests, prompt_tokens, ... } ] }` (last 30 completed UTC days; Management key required)
 - **Docs**: https://openrouter.ai/docs

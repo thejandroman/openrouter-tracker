@@ -18,7 +18,8 @@ except (ValueError, ImportError):
     from gi.repository import AppIndicator3  # type: ignore[attr-defined]
 from gi.repository import Gtk, GLib  # type: ignore[attr-defined]
 
-from openrouter_tracker.api import fetch_activity, fetch_usage
+from openrouter_tracker.api import FetchError, fetch_activity, fetch_usage
+from openrouter_tracker.credentials import CredentialError
 from openrouter_tracker.config import (
     DEFAULT_MODEL,
     OPENROUTER_BASE_URL,
@@ -116,6 +117,9 @@ class OpenRouterIndicator:
 
         self._latest_raw: dict | None = None
         self._latest_updated_at: float | None = None
+        self._last_label: str | None = None
+        self._status_error: str | None = None
+        self._last_error_detail: str | None = None
         self._stop = threading.Event()
         self._refresh_requested = threading.Event()
         self._thread = threading.Thread(target=self._poll, daemon=True)
@@ -162,11 +166,26 @@ class OpenRouterIndicator:
     def _poll(self) -> None:
         while not self._stop.is_set():
             GLib.idle_add(self._set_refresh_state, True)
-            data = fetch_usage()
-            activity = fetch_activity()
-            self._latest_raw = data
-            self._latest_updated_at = time.time() if data is not None else None
-            GLib.idle_add(self._update_ui, data, activity)
+            data = activity = None
+            credential_error: CredentialError | None = None
+            fetch_error: str | None = None
+            try:
+                data = fetch_usage()
+            except CredentialError as exc:
+                credential_error = exc
+            except FetchError as exc:
+                fetch_error = str(exc)
+            except Exception as exc:  # keep the indicator alive on surprises
+                fetch_error = str(exc) or exc.__class__.__name__
+            if data is not None:
+                # None here means the activity call itself failed; [] means the
+                # key simply has no management access.
+                activity = fetch_activity()
+                self._latest_raw = data
+                self._latest_updated_at = time.time()
+            GLib.idle_add(
+                self._update_ui, data, activity, credential_error, fetch_error
+            )
             GLib.idle_add(self._set_refresh_state, False)
 
             while not self._stop.is_set():
@@ -184,22 +203,69 @@ class OpenRouterIndicator:
         if self._stop.is_set():
             return False
         if self._latest_updated_at is None:
+            self.updated_item.set_label(
+                f"Updated: {self._status_error}" if self._status_error else "Updated: --"
+            )
             return True
         age_seconds = max(int(time.time() - self._latest_updated_at), 0)
-        self.updated_item.set_label(f"Updated: {age_seconds}s ago")
+        if self._status_error:
+            self.updated_item.set_label(
+                f"Updated: {age_seconds}s ago · {self._status_error}"
+            )
+        else:
+            self.updated_item.set_label(f"Updated: {age_seconds}s ago")
         return True
 
-    def _update_ui(self, data: dict | None, activity: list[dict] | None = None) -> bool:
+    def _render_failure(
+        self,
+        credential_error: CredentialError | None,
+        fetch_error: str | None,
+    ) -> None:
+        if credential_error is not None:
+            if credential_error.kind == "unavailable":
+                label, short, detail = (
+                    "Key error",
+                    "key store unavailable",
+                    str(credential_error),
+                )
+            else:
+                label, short, detail = "No key", "no API key", str(credential_error)
+        else:
+            label, short = "Offline", "fetch failed"
+            detail = fetch_error or "fetch failed"
+        self._status_error = short
+        self._last_error_detail = detail
+
+        if self._last_label is not None:
+            # Keep the last known balance visible, marked with a trailing "*"
+            # so a stale number is never mistaken for a fresh one.
+            self._force_label(f"{self._last_label}*")
+            self._tick_updated_age()
+            return
+
+        self._force_label(label)
+        self.balance_item.set_label(f"Balance: {short}")
+        self.account_balance_item.set_label(f"Account balance: {short}")
+        self.key_balance_item.set_label(f"API key remaining: {short}")
+        self.spent_item.set_label(f"API key usage: {short}")
+        self._render_usage_graph(
+            None, "Usage graph: unavailable (no data yet)"
+        )
+        self._tick_updated_age()
+
+    def _update_ui(
+        self,
+        data: dict | None,
+        activity: list[dict] | None = None,
+        credential_error: CredentialError | None = None,
+        fetch_error: str | None = None,
+    ) -> bool:
         if data is None:
-            self._force_label("No key")
-            self.balance_item.set_label("Balance: no API key")
-            self.account_balance_item.set_label("Account balance: no API key")
-            self.key_balance_item.set_label("API key remaining: no API key")
-            self.spent_item.set_label("API key usage: no API key")
-            self._render_usage_graph(activity)
-            self.updated_item.set_label("Updated: fetch failed")
+            self._render_failure(credential_error, fetch_error)
             return False
 
+        self._status_error = None
+        self._last_error_detail = None
         key_payload = data.get("key") or {}
         key_data = key_payload.get("data", key_payload)
         credits_payload = data.get("credits") or {}
@@ -220,6 +286,7 @@ class OpenRouterIndicator:
         )
 
         self._force_label(indicator_label)
+        self._last_label = indicator_label
         self.balance_item.set_label(
             f"Balance: {self._format_optional_currency(effective_balance)}"
         )
@@ -230,7 +297,12 @@ class OpenRouterIndicator:
             f"API key remaining: {self._format_optional_currency(key_balance)}"
         )
         self.spent_item.set_label(f"API key usage: {self._format_currency(key_usage)}")
-        self._render_usage_graph(activity)
+        self._render_usage_graph(
+            activity,
+            "Usage graph: unavailable (fetch failed)"
+            if activity is None
+            else "Usage graph: unavailable (needs management key)",
+        )
         self._tick_updated_age()
         return False
 
@@ -254,7 +326,11 @@ class OpenRouterIndicator:
         except ValueError:
             return len(children)
 
-    def _render_usage_graph(self, activity: list[dict] | None) -> None:
+    def _render_usage_graph(
+        self,
+        activity: list[dict] | None,
+        unavailable_text: str = "Usage graph: unavailable (needs management key)",
+    ) -> None:
         """Rebuild the inline barchart menu items (last N days, per model)."""
         for item in self._graph_items:
             self.menu.remove(item)
@@ -270,9 +346,7 @@ class OpenRouterIndicator:
         self.graph_header_item.set_label(f"Usage (last {USAGE_GRAPH_DAYS} days)")
 
         if not activity:
-            self._graph_placeholder.set_label(
-                "Usage graph: unavailable (needs management key)"
-            )
+            self._graph_placeholder.set_label(unavailable_text)
             if self._graph_placeholder.get_parent() is None:
                 self.menu.insert(self._graph_placeholder, self._graph_insert_pos())
                 self._graph_placeholder.show()
@@ -349,11 +423,16 @@ class OpenRouterIndicator:
         scrolled = Gtk.ScrolledWindow()
         win.add(scrolled)
         buf = Gtk.TextBuffer()
-        buf.set_text(
-            json.dumps(self._latest_raw, indent=2, sort_keys=True)
-            if self._latest_raw
-            else "No data yet"
-        )
+        if self._latest_raw:
+            raw_text = json.dumps(self._latest_raw, indent=2, sort_keys=True)
+            if self._last_error_detail:
+                raw_text = (
+                    f"Last error: {self._last_error_detail}\n\n"
+                    f"Last successful response:\n{raw_text}"
+                )
+        else:
+            raw_text = self._last_error_detail or "No data yet"
+        buf.set_text(raw_text)
         view = Gtk.TextView(buffer=buf, editable=False, monospace=True)
         scrolled.add(view)
         win.show_all()

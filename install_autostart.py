@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Install a GNOME autostart entry for the OpenRouter tracker."""
+"""Install a GNOME autostart entry for the OpenRouter tracker.
+
+The API key is deliberately not copied anywhere: keep it in GNOME Keyring,
+1Password, or a systemd encrypted credential (see README "Providing the API
+key"). The only file written here is the autostart launcher.
+"""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -10,8 +16,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 AUTOSTART_DIR = Path.home() / ".config" / "autostart"
 CONFIG_DIR = Path.home() / ".config" / "openrouter-tracker"
 DESKTOP_FILE = AUTOSTART_DIR / "openrouter-tracker.desktop"
-ENV_SOURCE = PROJECT_ROOT / ".env"
-ENV_TARGET = CONFIG_DIR / "config.env"
+# Written by older versions when they copied .env (including the API key).
+LEGACY_ENV_FILE = CONFIG_DIR / "config.env"
 
 
 def _python_exec() -> Path:
@@ -37,17 +43,23 @@ Categories=Utility;
 
 def main() -> int:
     AUTOSTART_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    if ENV_SOURCE.exists() and not ENV_TARGET.exists():
-        ENV_TARGET.write_text(ENV_SOURCE.read_text(encoding="utf-8"), encoding="utf-8")
+    # Do not copy .env here. If an older install left a plaintext key behind,
+    # at least make the file private to the user.
+    if LEGACY_ENV_FILE.exists():
+        try:
+            os.chmod(LEGACY_ENV_FILE, 0o600)
+        except OSError:
+            pass
 
     DESKTOP_FILE.write_text(_desktop_entry(_python_exec()), encoding="utf-8")
     print(f"Installed autostart entry: {DESKTOP_FILE}")
-    if ENV_TARGET.exists():
-        print(f"Config file: {ENV_TARGET}")
-    else:
-        print(f"Create config file: {ENV_TARGET}")
+    print(
+        "No API key was copied. The tracker reads it from GNOME Keyring, "
+        "1Password, a systemd credential, or (deprecated) an env file; "
+        "see README 'Providing the API key'."
+    )
     return 0
 
 

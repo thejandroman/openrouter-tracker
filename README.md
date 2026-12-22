@@ -1,20 +1,73 @@
 # OpenRouter Top-Bar Tracker
 
-A minimal Ubuntu/GNOME panel indicator that polls your [OpenRouter](https://openrouter.ai) credit balance and displays it in the top bar.
+A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.ai) credit balance and displays it in the top bar.
+
+> Local fork of [HendersonViz/openrouter-tracker](https://github.com/HendersonViz/openrouter-tracker)
+> (branch `local-fork`). Changes: the API key is read from a secret store
+> instead of a plaintext `.env`, failed refreshes keep the last known balance
+> marked stale instead of claiming "No key", and the autostart installer no
+> longer copies `.env`.
 
 ## Features
 
 - **Live credit balance** in the top panel (`$12.34` style)
-- **Hover / click** the tray icon to see total credits, usage, and your selected model
+- **Click** the tray icon to see account balance, API-key remaining, key usage, a 7-day per-model usage chart, and your configured model
 - **Manual refresh** from the tray menu when you want an immediate balance update
 - **Auto-refresh** every 5 minutes by default (configurable via env)
 - **Combined balance view** showing account credits, API-key remaining, and the lower effective amount in the tray
-- **Raw JSON viewer** for quick debugging of the API response
+- **Honest failure states**: a failed refresh keeps the last known balance with a `*` (e.g. `$12.34*`) and the menu shows when the last refresh succeeded; "No key", "Key error", and "Offline" are distinct
+- **Raw JSON viewer** for quick debugging of the API response (or the last error)
 - Zero Electron / no browser engine — just GTK3 + Python
+
+## Providing the API key
+
+The key is resolved at startup, in this order (first hit wins):
+
+1. **systemd encrypted credential** — `$CREDENTIALS_DIRECTORY/openrouter_api_key`, when the tracker is launched as a systemd user service with `LoadCredentialEncrypted=openrouter_api_key:/path/to/openrouter_api_key.cred` (strongest at-rest option; see `man systemd-creds`)
+2. **`OPENROUTER_API_KEY` in the process environment** — for manual runs only; an `OPENROUTER_API_KEY` line in `.env` or `config.env` is *not* exported into the environment
+3. **GNOME Keyring** (`secret-tool`, recommended for the autostart tray)
+4. **1Password CLI** (`op read`), only when `OPENROUTER_OP_REF` is set
+5. **Legacy plaintext `.env` / `~/.config/openrouter-tracker/config.env`** — still works, prints a warning
+
+A successfully resolved key is kept in memory for the life of the process; failed lookups are retried on the next refresh, so you can store the key after starting the app.
+
+### GNOME Keyring (recommended)
+
+Store the key once (you will be prompted to enter it without echo, so it never lands in shell history):
+
+```bash
+secret-tool store --label="OpenRouter tracker key" \
+    service openrouter-tracker username api-key
+```
+
+Check it is there (prints the key — mind shoulder-surfers):
+
+```bash
+secret-tool lookup service openrouter-tracker username api-key
+```
+
+The login keyring is unlocked automatically when you sign in to GNOME, so the autostarted tray shows the balance straight away.
+
+### 1Password (optional)
+
+Create an item in the 1Password app (for example a Login item named
+"OpenRouter Tracker" in the `Private` vault with the API key in the `credential`
+field), then set the reference in `~/.config/openrouter-tracker/config.env` or
+your shell environment:
+
+```bash
+export OPENROUTER_OP_REF="op://Private/OpenRouter Tracker/credential"
+```
+
+The 1Password desktop app must be unlocked when the tracker starts (it stays
+working afterwards because the key is cached in memory). If 1Password is locked
+at login the bar shows `Key error` until 1Password is unlocked and you refresh.
 
 ## Quick Start
 
 ### 1. Install system dependencies
+
+On Ubuntu/GNOME:
 
 ```bash
 sudo apt update
@@ -24,7 +77,20 @@ sudo apt install gcc pkg-config python3-dev libgtk-3-dev \
 
 > If `gir1.2-ayatanaappindicator3-0.1` is not found, try `gir1.2-appindicator3-0.1`.
 
+On Arch Linux (this workstation — nothing extra was needed):
+
+```bash
+sudo pacman -S --needed gnome-shell-extension-appindicator libappindicator \
+    python-gobject gtk3 libsecret
+```
+
+Also enable the GNOME **AppIndicator and KStatusNotifierItem Support** shell
+extension if it is not already on.
+
 ### 2. Set up Python environment
+
+Not needed if your system Python already has PyGObject (as on this workstation).
+Otherwise:
 
 ```bash
 python3 -m venv .venv
@@ -32,12 +98,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Configure your API key
+### 3. Store your API key
 
-```bash
-cp .env.example .env
-# edit .env and paste your OpenRouter API key
-```
+See [Providing the API key](#providing-the-api-key) above. There is no `.env`
+to create for the key.
 
 ### 4. Run
 
@@ -45,15 +109,20 @@ cp .env.example .env
 python3 run.py
 ```
 
-You should see a new icon appear in your Ubuntu top bar. Click it to expand usage details.
+You should see a new icon appear in the GNOME top bar. Click it to expand usage details.
 
 ## Configuration (Environment Variables)
 
+Set these in `~/.config/openrouter-tracker/config.env` or the project `.env`
+(non-secret settings only; or export them in the environment):
+
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `OPENROUTER_API_KEY` | *(required)* | Your OpenRouter API key |
-| `OPENROUTER_DEFAULT_MODEL` | `openai/gpt-4o` | Model shown in the menu |
+| `OPENROUTER_API_KEY` | — | Prefer a secret store; see above. Process environment only for manual runs |
+| `OPENROUTER_OP_REF` | — | 1Password secret reference, e.g. `op://Private/OpenRouter Tracker/credential` |
+| `OPENROUTER_DEFAULT_MODEL` | `openai/gpt-4o` | Label shown in the menu (cosmetic; not read from OpenRouter) |
 | `OPENROUTER_REFRESH_INTERVAL` | `300` | Poll interval in seconds |
+| `OPENROUTER_USAGE_GRAPH_DAYS` | `7` | Days shown in the per-model usage chart |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai` | API base URL |
 
 `/api/v1/credits` is used for account-level credits when the current key is allowed to access it. If OpenRouter returns `403`, the tray will still show API-key remaining and mark account balance as unavailable.
@@ -66,14 +135,13 @@ Install the tracker into GNOME autostart:
 python3 install_autostart.py
 ```
 
-That creates:
+That creates only:
 
 - `~/.config/autostart/openrouter-tracker.desktop`
-- `~/.config/openrouter-tracker/config.env`
 
-The app will then start on login and appear in the top-right indicator area. If you update your API key later, edit `~/.config/openrouter-tracker/config.env`.
-
-If you want it to poll more or less often after install, set `OPENROUTER_REFRESH_INTERVAL` in `~/.config/openrouter-tracker/config.env`.
+It does **not** copy `.env` or any key. If an older version left a plaintext
+key in `~/.config/openrouter-tracker/config.env`, the installer restricts that
+file to `0600`; move the key to GNOME Keyring and remove the line when you can.
 
 You can also manage startup from the tray menu with the `Launch at login` switch. Its checked state reflects whether the autostart launcher is enabled.
 
@@ -84,12 +152,21 @@ You can also manage startup from the tray menu with the `Launch at login` switch
 ├── README.md                  # Human docs (this file)
 ├── requirements.txt           # PyGObject
 ├── run.py                     # Entry point
-├── .env.example               # API key template
+├── .env.example               # Non-secret settings template
+├── install_autostart.py       # GNOME autostart entry (no key copy)
+├── tests/                     # unittest suite (no display needed)
 └── openrouter_tracker/
     ├── __init__.py
     ├── indicator.py           # GTK / AppIndicator UI
     ├── api.py                 # OpenRouter HTTP client
+    ├── credentials.py         # Secret-store key resolution
     └── config.py              # Env defaults
+```
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ## License
