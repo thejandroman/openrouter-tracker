@@ -10,7 +10,7 @@ A minimal GNOME panel indicator that polls your [OpenRouter](https://openrouter.
 
 ## Features
 
-- **Credit balance in the tray menu**: the top bar shows only the robot icon; click it to see `Balance: $12.34`
+- **Credit balance in the tray menu**: the top bar shows only the robot icon; click it to see `Balance: $12.34`. Clicking the **Balance**, **Keys**, or **Usage** header opens the matching OpenRouter page (credits / keys / activity)
 - **Breakdown rows only when relevant**: for a key with a spending limit the menu also shows account balance, API-key remaining, and key usage. For a management/unlimited key those rows are hidden because `Balance` already is the account balance
 - **Keys section**: one entry per API key with its budget information. Keys with a spending limit show spend / limit for the reset window (e.g. `$0.11 / $10.00 Monthly`), remaining amount, and next reset time in local time; keys without a limit show `no key limit · $X used`. Needs a Management key with API-key read access, otherwise marked unavailable
 - **Usage (last 7 days)**: per-model chart listing only models with spend above $0.00, ordered most used to least used, capped at the top 5 models to keep the menu short. When more than 5 models have spend, the header reads `Usage — top 5 of N models (last 7 days)` and the final row reads `All N models · Total (<date range>): $X`; otherwise the final row is just `Total (<date range>): $X`. Each row's dollar amount covers the same days as its bars; needs a Management key, otherwise marked unavailable

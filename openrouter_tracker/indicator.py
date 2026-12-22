@@ -54,7 +54,7 @@ class OpenRouterIndicator:
         self.menu.append(self.sep1)
 
         self.balance_item = Gtk.MenuItem(label="Balance: --")
-        self.balance_item.set_sensitive(False)
+        self.balance_item.connect("activate", self._open_credits)
         self.menu.append(self.balance_item)
 
         self.account_balance_item = Gtk.MenuItem(label="Account balance: --")
@@ -73,7 +73,7 @@ class OpenRouterIndicator:
         self.menu.append(self.sep_keys)
 
         self.keys_header_item = Gtk.MenuItem(label="Keys")
-        self.keys_header_item.set_sensitive(False)
+        self.keys_header_item.connect("activate", self._open_keys)
         self.menu.append(self.keys_header_item)
 
         self._key_items: list[Gtk.MenuItem] = []
@@ -85,7 +85,7 @@ class OpenRouterIndicator:
         self.menu.append(self.sep_graph)
 
         self.graph_header_item = Gtk.MenuItem(label="Usage (last 7 days)")
-        self.graph_header_item.set_sensitive(False)
+        self.graph_header_item.connect("activate", self._open_usage)
         self.menu.append(self.graph_header_item)
 
         self._graph_items: list[Gtk.MenuItem] = []
@@ -634,7 +634,16 @@ class OpenRouterIndicator:
         Gtk.main_quit()
 
     def _open_dashboard(self, _item) -> None:
+        self._open_credits()
+
+    def _open_credits(self, _item=None) -> None:
         webbrowser.open(f"{OPENROUTER_BASE_URL}/settings/credits")
+
+    def _open_keys(self, _item=None) -> None:
+        webbrowser.open(f"{OPENROUTER_BASE_URL}/workspaces/default/keys")
+
+    def _open_usage(self, _item=None) -> None:
+        webbrowser.open(f"{OPENROUTER_BASE_URL}/workspaces/default/activity")
 
     @staticmethod
     def _autostart_is_enabled() -> bool:

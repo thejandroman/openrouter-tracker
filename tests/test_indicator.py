@@ -275,6 +275,25 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertEqual([item.label for item in self.ind._key_items], ["No API keys found"])
         self.assertNotIn(self.ind._keys_placeholder, self.ind.menu.get_children())
 
+    # --- clickable headers -------------------------------------------------
+
+    def test_balance_keys_usage_rows_open_matching_openrouter_pages(self) -> None:
+        with mock.patch.object(indicator.webbrowser, "open") as open_browser:
+            for item in (
+                self.ind.balance_item,
+                self.ind.keys_header_item,
+                self.ind.graph_header_item,
+            ):
+                item._handlers["activate"](item)
+        self.assertEqual(
+            [call.args[0] for call in open_browser.call_args_list],
+            [
+                f"{indicator.OPENROUTER_BASE_URL}/settings/credits",
+                f"{indicator.OPENROUTER_BASE_URL}/workspaces/default/keys",
+                f"{indicator.OPENROUTER_BASE_URL}/workspaces/default/activity",
+            ],
+        )
+
     # --- failure states ----------------------------------------------------
 
     def test_fetch_failure_after_success_marks_balance_stale(self) -> None:
