@@ -399,9 +399,47 @@ class IndicatorStateTests(unittest.TestCase):
         self.assertTrue(labels[1].endswith("Total: $0.10"))
         self.assertFalse(any("old/model" in label for label in labels))
 
+    def test_usage_graph_accepts_datetime_date_strings(self) -> None:
+        # Real /api/v1/activity rows have used "YYYY-MM-DD HH:MM:SS" dates,
+        # which used to raise in strptime("%Y-%m-%d") on every refresh.
+        activity = [
+            {"date": "2026-12-20 00:00:00", "model": "openai/gpt-4o", "usage": 0.5},
+            {"date": "2026-12-21 00:00:00", "model": "openai/gpt-4o", "usage": 0.25},
+            {"date": "2026-12-21T00:00:00Z", "model": "anthropic/haiku", "usage": 1.0},
+        ]
+        self.ind._update_ui(usage_data(), activity)
+        labels = self._last_graph_labels()
+        self.assertEqual(len(labels), 3)
+        self.assertTrue(labels[0].startswith("anthropic/haiku"))
+        self.assertTrue(labels[0].endswith("$1.00"))
+        self.assertTrue(labels[1].startswith("openai/gpt-4o"))
+        self.assertTrue(labels[1].endswith("$0.75"))
+        # Sun 2026-12-20, Mon 2026-12-21 -> "SM"
+        self.assertTrue(labels[2].endswith("SM Total: $1.75"))
+
+    def test_usage_graph_skips_unparseable_dates(self) -> None:
+        activity = [
+            {"date": "not-a-date", "model": "x/y", "usage": 1.0},
+            {"date": None, "model": "x/z", "usage": 2.0},
+        ]
+        self.ind._update_ui(usage_data(), activity)
+        self.assertEqual(self._last_graph_labels(), ["Usage graph: no data in range"])
+
 
 class KeyBudgetFormattingTests(unittest.TestCase):
     IND = indicator.OpenRouterIndicator
+
+    def test_normalize_activity_date_variants(self) -> None:
+        self.assertEqual(self.IND._normalize_activity_date("2026-12-21"), "2026-12-21")
+        self.assertEqual(
+            self.IND._normalize_activity_date("2026-12-21 00:00:00"), "2026-12-21"
+        )
+        self.assertEqual(
+            self.IND._normalize_activity_date("2026-12-21T05:30:00Z"), "2026-12-21"
+        )
+        self.assertIsNone(self.IND._normalize_activity_date("garbage"))
+        self.assertIsNone(self.IND._normalize_activity_date(""))
+        self.assertIsNone(self.IND._normalize_activity_date(None))
 
     def test_next_reset_daily_weekly_monthly_in_utc(self) -> None:
         now = _dt.datetime(2026, 12, 22, 14, 30, tzinfo=_dt.timezone.utc)  # Tuesday

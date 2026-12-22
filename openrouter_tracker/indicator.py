@@ -150,6 +150,25 @@ class OpenRouterIndicator:
             return "unavailable"
         return f"${value:.2f}"
 
+    @staticmethod
+    def _normalize_activity_date(value) -> str | None:
+        """Normalize an activity row's ``date`` to ``YYYY-MM-DD``.
+
+        OpenRouter has returned both ``YYYY-MM-DD`` and
+        ``YYYY-MM-DD HH:MM:SS`` (and ISO timestamps). Returns None when the
+        value is missing or unparseable.
+        """
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        date_part = text.split("T", 1)[0].split(" ", 1)[0]
+        try:
+            return _dt.date.fromisoformat(date_part).isoformat()
+        except ValueError:
+            return None
+
     def _resolve_key_remaining(self, key_data: dict) -> float | None:
         remaining = key_data.get("limit_remaining")
         if remaining is not None:
@@ -496,7 +515,7 @@ class OpenRouterIndicator:
         per_model: dict[str, dict[str, float]] = {}
         all_dates: set[str] = set()
         for row in activity:
-            date = row.get("date")
+            date = self._normalize_activity_date(row.get("date"))
             model = row.get("model") or "unknown"
             usage = self._as_amount(row.get("usage"))
             if not date:
@@ -553,7 +572,7 @@ class OpenRouterIndicator:
             add_item(f"{name:<{self._MODEL_COL}} {bar_for(per_model[model])} ${total:.2f}")
 
         weekday_initials = "".join(
-            _dt.datetime.strptime(d, "%Y-%m-%d").strftime("%a")[0] for d in dates
+            _dt.date.fromisoformat(d).strftime("%a")[0] for d in dates
         )
         grand_total = sum(t for _, t in model_totals)
         add_item(f"{'':<{self._MODEL_COL}} {weekday_initials} Total: ${grand_total:.2f}")
