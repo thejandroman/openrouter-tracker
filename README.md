@@ -63,6 +63,29 @@ The 1Password desktop app must be unlocked when the tracker starts (it stays
 working afterwards because the key is cached in memory). If 1Password is locked
 at login the bar shows `Key error` until 1Password is unlocked and you refresh.
 
+### Read-only management key (optional, least privilege)
+
+Standard OpenRouter inference keys can always spend credits on models. If you
+want a key that can only read credit information and cannot make model calls,
+create a **Management API key** at
+https://openrouter.ai/settings/management-keys — management keys are rejected
+by OpenRouter's completion endpoints.
+
+- **Custom** access level (most restrictive): grant **Billing → Read Only**
+  (allows `GET /api/v1/credits` and `GET /api/v1/key`), plus
+  **Activity → Read Only** if you want the 7-day usage chart. Every other
+  route returns `403`.
+- **Read only** access level: simpler, but can read more account metadata
+  (keys, activity, guardrails, etc.) — still no inference and no writes.
+
+Store the management key in GNOME Keyring / 1Password exactly like any other
+key. Because it has no spending limit of its own, the top bar then shows the
+account balance from `/api/v1/credits` and `API key remaining` is
+`unavailable`. Note that this shows the **account** credit pool, not the
+remaining monthly cap of a separate inference key; reading a specific key's
+limit would require the management `GET /api/v1/keys` endpoint, which this
+fork does not call.
+
 ## Quick Start
 
 ### 1. Install system dependencies
